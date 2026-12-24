@@ -10,7 +10,7 @@ COPY . .
 FROM gcr.io/distroless/static-debian12:nonroot@sha256:afa5c872c891853ca7fcf1f12c3edb23f7eeef36189728842dd51042ff57f7ab
 WORKDIR /app
 COPY --from=build /out/bin/bazig-app /app/bazig-app
-@PUBLIC@ENV APP_ENV=production APP_DEBUG=false APP_HOST=0.0.0.0 APP_PORT=8000 SESSION_SECURE_COOKIE=true
+@PUBLIC@ENV APP_ENV=production APP_DEBUG=false APP_HOST=0.0.0.0 APP_PORT=8000 BAZIG_EPOLL_CONNECTIONS=1024 SESSION_SECURE_COOKIE=true
 EXPOSE 8000
 STOPSIGNAL SIGTERM
 ENTRYPOINT ["/app/bazig-app"]

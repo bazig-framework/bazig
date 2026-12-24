@@ -4,8 +4,5 @@ journal.example.org {
 	request_body {
 		max_size 6MB
 	}
-	reverse_proxy 127.0.0.1:8080 {
-		# Receive each body in full first, so a slow upload does not hold a worker.
-		request_buffers 6MiB
-	}
+	reverse_proxy 127.0.0.1:8080
 }

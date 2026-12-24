@@ -6,7 +6,7 @@
 		max_size 6MB
 	}
 	reverse_proxy 127.0.0.1:8000 {
-		# Receive each body in full first, so a slow upload does not hold a worker.
-		request_buffers 6MiB
+		# Stream server-sent events as they are written.
+		flush_interval -1
 	}
 }

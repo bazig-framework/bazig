@@ -823,7 +823,7 @@ test "epoll sends replies far larger than its pending buffer to a slow reader" {
     for ([_][]const u8{ "/text", "/file", "/later" }) |path| {
         const slow = try server.address().connect(io, .{ .mode = .stream });
         defer slow.close(io);
-        try resize(slow, 4096);
+        try fixWindow(slow);
         var line: [64]u8 = undefined;
         try send(slow, try std.fmt.bufPrint(&line, "GET {s} HTTP/1.1\r\nHost: t\r\n\r\n", .{path}));
         try io.sleep(.fromMilliseconds(200), .awake);
@@ -833,7 +833,6 @@ test "epoll sends replies far larger than its pending buffer to a slow reader" {
         try send(fast, next);
         try expectHello(fast);
 
-        try resize(slow, 1 << 20);
         try send(slow, next);
         var buf: [8192]u8 = undefined;
         var in = slow.reader(io, &buf);
@@ -897,7 +896,10 @@ test "epoll writes an upload once, straight to its final file" {
 }
 
 /// A small window keeps most of a large reply waiting in the server.
-fn resize(client: std.Io.net.Stream, size: c_int) !void {
+/// Fixes the receive buffer so that a client that does not read soon fills it. A buffer below one
+/// loopback segment makes Linux 7.0 trickle for good, even once it is enlarged.
+fn fixWindow(client: std.Io.net.Stream) !void {
+    const size: c_int = 64 * 1024;
     try std.posix.setsockopt(client.socket.handle, linux.SOL.SOCKET, linux.SO.RCVBUF, std.mem.asBytes(&size));
 }
 
@@ -913,7 +915,7 @@ test "epoll bounds a slow reader by request_ms and drains its reply on stop" {
         defer if (running) server.deinit();
         const client = try server.address().connect(io, .{ .mode = .stream });
         defer client.close(io);
-        try resize(client, 4096);
+        try fixWindow(client);
         try send(client, "GET / HTTP/1.1\r\nHost: t\r\n\r\n");
         try io.sleep(.fromMilliseconds(300), .awake);
         var closing: ?std.Io.Future(void) = null;
@@ -923,7 +925,6 @@ test "epoll bounds a slow reader by request_ms and drains its reply on stop" {
             try io.sleep(.fromMilliseconds(100), .awake);
         }
         defer if (closing) |*task| task.await(io);
-        try resize(client, 1 << 20);
         var buf: [8192]u8 = undefined;
         var in = client.reader(io, &buf);
         const reply = try readReply(&in.interface);

@@ -180,7 +180,10 @@ fn filler(ctx: *b.Context) !void {
     try ctx.text(page);
 }
 
-fn resize(stream: std.Io.net.Stream, size: c_int) !void {
+/// Fixes the receive buffer so that a client that does not read soon fills it. A buffer below one
+/// loopback segment makes Linux 7.0 trickle for good, even once it is enlarged.
+fn fixWindow(stream: std.Io.net.Stream) !void {
+    const size: c_int = 64 * 1024;
     try std.posix.setsockopt(stream.socket.handle, std.os.linux.SOL.SOCKET, std.os.linux.SO.RCVBUF, std.mem.asBytes(&size));
 }
 
@@ -190,7 +193,7 @@ fn socketCapacity() !usize {
     defer listener.deinit(io);
     const client = try listener.socket.address.connect(io, .{ .mode = .stream });
     defer client.close(io);
-    try resize(client, 4096);
+    try fixWindow(client);
     const server = try listener.accept(io);
     defer server.close(io);
     const bytes = try std.heap.page_allocator.alloc(u8, 64 << 20);
@@ -213,14 +216,13 @@ test "epoll sends the stream head even when earlier replies fill the socket" {
         const first = capacity - room;
         const stream = try f.server.address().connect(io, .{ .mode = .stream });
         defer stream.close(io);
-        try resize(stream, 4096);
+        try fixWindow(stream);
         var out_buf: [512]u8 = undefined;
         var out = stream.writer(io, &out_buf);
         try out.interface.print("GET /fill/{d} HTTP/1.1\r\nHost: t\r\n\r\nGET /fill/{d} HTTP/1.1\r\nHost: t\r\n\r\n", .{ first, page });
         try out.interface.writeAll("GET /events HTTP/1.1\r\nHost: t\r\nLast-Event-ID: 41\r\n\r\n");
         try out.interface.flush();
         try io.sleep(.fromMilliseconds(100), .awake);
-        try resize(stream, 1 << 20);
         var buf: [16 * 1024]u8 = undefined;
         var in = stream.reader(io, &buf);
         for ([_]usize{ first, page }) |size| {

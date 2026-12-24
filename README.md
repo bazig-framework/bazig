@@ -4,6 +4,21 @@ A full-stack web framework for Zig.
 
 Bazig aims to make a complete web application easy to build while leaving memory ownership, I/O and deployment under the developer’s control.
 
+[Documentation](https://www.bazig.tech/docs) · [API reference](https://www.bazig.tech/api) · [Benchmarks](docs/engineering/benchmarking.md) · [Compatibility](docs/compatibility.md) · [llms.txt](https://www.bazig.tech/llms.txt) · [Changelog](CHANGELOG.md)
+
+## At a glance
+
+| Area | Details |
+| --- | --- |
+| Toolchain | Zig 0.17.1 (one supported Zig version per minor release) |
+| Platforms | Linux x86_64 production (aarch64 compiles), Windows 11 & Linux development; macOS unsupported |
+| HTTP & realtime | HTTP/1.1, opt-in Linux `epoll`, optional OpenSSL 3 TLS, gzip/Brotli, SSE, WebSockets |
+| Databases & ORM | Bundled SQLite 3.55.0 (or `-Dsqlite=system`), pure-Zig PostgreSQL, MySQL 8.4/9.x, MariaDB 11.4 |
+| Services | Memory/SQL/Redis 7/Valkey 8 cache, local/S3 storage, queues, events, mail, scheduler |
+| UI & APIs | Native `.bz.html` templates, i18n, Vue 3, Inertia, typed contracts, OpenAPI 3.1, TypeScript clients |
+| Security defaults | Loopback bind, `HttpOnly`/`SameSite=Lax`/`Secure` sessions, CSRF, Argon2id, key rotation |
+| License | MIT (0.1.0 pre-1.0) |
+
 ## Status
 
 Bazig 0.1.0 is pre-1.0. It targets Zig 0.17.1, Windows development and Linux deployment. It covers HTTP/1.1, Server-Sent Events and WebSockets, SQLite, PostgreSQL and MySQL/MariaDB, account management, background services, native templates and Vue starters. See the [compatibility matrix](docs/compatibility.md) for the tested versions and platforms.

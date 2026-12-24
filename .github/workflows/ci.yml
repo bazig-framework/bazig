@@ -28,9 +28,6 @@ jobs:
         with:
           node-version: '24'
       - run: zig version
-      - name: Install system SQLite, OpenSSL and Brotli libraries
-        if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libsqlite3-dev libssl-dev libbrotli-dev
       - name: Let Chromium use its sandbox on Ubuntu 24.04
         if: runner.os == 'Linux'
         run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
@@ -80,7 +77,42 @@ jobs:
           python tests/inertia_vue.py -v
           python tests/vue_identity.py -v
       - run: zig build test --test-timeout 15s --summary all
+
+  safe:
+    name: Safe release tests on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+        with:
+          version: '0.17.1'
       - run: zig build test --test-timeout 15s -Doptimize=safe
+
+  variants:
+    name: System SQLite, TLS, benchmarks and fast build on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+        with:
+          version: '0.17.1'
+      - name: Install system SQLite, OpenSSL and Brotli libraries
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libsqlite3-dev libssl-dev libbrotli-dev
       - run: zig build test --test-timeout 15s -Dsqlite=system
       - name: Check optional Linux TLS and Brotli support
         if: runner.os == 'Linux'

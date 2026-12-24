@@ -27,3 +27,4 @@ sqlite3_last_insert_rowid
 sqlite3_get_autocommit
 sqlite3_next_stmt
 sqlite3_stmt_busy
+sqlite3_sql

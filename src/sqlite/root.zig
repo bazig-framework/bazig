@@ -39,6 +39,7 @@ extern fn sqlite3_exec(*Db, [*:0]const u8, ?*anyopaque, ?*anyopaque, ?*anyopaque
 extern fn sqlite3_get_autocommit(*Db) c_int;
 extern fn sqlite3_next_stmt(*Db, ?*Stmt) ?*Stmt;
 extern fn sqlite3_stmt_busy(*Stmt) c_int;
+extern fn sqlite3_sql(*Stmt) ?[*:0]const u8;
 
 /// Text and blob bytes are borrowed only for the duration of the call.
 pub const Value = bazig_db.Value;
@@ -136,7 +137,8 @@ pub const Connection = struct {
     fn busyStatement(conn: Connection) ?*Stmt {
         var stmt = sqlite3_next_stmt(conn.handle, null);
         while (stmt) |s| : (stmt = sqlite3_next_stmt(conn.handle, s)) {
-            if (sqlite3_stmt_busy(s) != 0) return s;
+            // FTS5 keeps a blob handle open, which is a busy statement without SQL.
+            if (sqlite3_stmt_busy(s) != 0 and sqlite3_sql(s) != null) return s;
         }
         return null;
     }

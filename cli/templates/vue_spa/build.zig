@@ -37,6 +37,7 @@ pub fn build(b: *std.Build) void {
     b.installArtifact(exe);
 
     const run = b.addRunArtifact(exe);
+    run.addPassthruArgs();
     b.step("run", "Run the application").dependOn(&run.step);
 
     const routes = b.addRunArtifact(exe);

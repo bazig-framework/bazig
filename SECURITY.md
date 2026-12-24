@@ -22,7 +22,7 @@ In scope: the framework modules in `src/`, the `bazig` CLI, the files it generat
 
 ## Secure defaults
 
-- The server listens on `127.0.0.1`. Deploy it behind the TLS proxy that `bazig new` generates in `deploy/`. The proxy also buffers slow clients, which otherwise each hold a worker.
+- The server listens on `127.0.0.1`. Deploy it behind the TLS proxy that `bazig new` generates in `deploy/`. The proxy receives slow uploads in full first, because each would otherwise hold a worker. nginx also buffers replies; behind Caddy, set `BAZIG_EPOLL_CONNECTIONS` if you send replies of several megabytes.
 - Diagnostics pages need `APP_ENV=development` and `APP_DEBUG=true`. Metrics and API documentation are off or on loopback unless enabled.
 - Browser sessions are random server-side tokens in `HttpOnly`, `SameSite=Lax` and `Secure` cookies. State-changing forms need the session's CSRF token.
 - Passwords use Argon2id with OWASP parameters.

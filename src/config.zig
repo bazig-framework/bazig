@@ -47,11 +47,13 @@ pub const RequestLog = struct {
     route: []const u8,
     status: u16,
     duration_us: u64,
+    /// Name of the error the handler returned, if any.
+    @"error": ?[]const u8 = null,
 
     pub fn stderr(record: RequestLog) void {
         var buffer: [2048]u8 = undefined;
         var out: std.Io.Writer = .fixed(&buffer);
-        std.json.Stringify.value(record, .{}, &out) catch return;
+        std.json.Stringify.value(record, .{ .emit_null_optional_fields = false }, &out) catch return;
         std.debug.print("{s}\n", .{out.buffered()});
     }
 };

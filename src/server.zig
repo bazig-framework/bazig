@@ -613,9 +613,13 @@ fn completeDeferred(server: *Server, slot: *Slot, poll: *Poll, tm: Poll.Timer, n
             .services = server.app.service,
             .describe = server.app.describe,
         };
+        const log = server.app.config.access_log;
+        var failure: ?[]const u8 = null;
         var ok = true;
-        tm.callback(&ctx, &tm.state) catch {
+        tm.callback(&ctx, &tm.state) catch |err| {
+            failure = @errorName(err);
             if (!response.committed) {
+                if (log == null) std.log.warn("request {d} failed on {s}: {t}", .{ tm.request_id, tm.pattern, err });
                 response.send(.internal_server_error, "Internal Server Error") catch {
                     ok = false;
                 };
@@ -631,7 +635,6 @@ fn completeDeferred(server: *Server, slot: *Slot, poll: *Poll, tm: Poll.Timer, n
         if (ok and out_iface.end > 0) out_iface.flush() catch {
             ok = false;
         };
-        const log = server.app.config.access_log;
         if (log != null or server.metrics_registry != null) {
             const elapsed: u64 = @intCast(@max(0, Poll.nowNs() - tm.start_ns));
             if (log) |emit| emit(.{
@@ -641,6 +644,7 @@ fn completeDeferred(server: *Server, slot: *Slot, poll: *Poll, tm: Poll.Timer, n
                 .route = tm.pattern,
                 .status = @backingInt(response.status),
                 .duration_us = elapsed / 1000,
+                .@"error" = failure,
             });
             if (server.metrics_registry) |registry| registry.observeHttp(tm.metric_route, @tagName(tm.method), @intCast(@backingInt(response.status)), elapsed);
         }

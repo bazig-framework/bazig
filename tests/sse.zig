@@ -379,9 +379,9 @@ test "events frame every field and split data lines" {
     try t.expectEqual(0, w.buffered().len);
 }
 
-test "a client that stops reading is disconnected and its slot freed" {
+test "a client that stops reading is disconnected after a heartbeat and its slot freed" {
     var f: Fixture = undefined;
-    try f.start(.{ .address = loopback }, 4);
+    try f.start(.{ .address = loopback, .heartbeat_ms = 200 }, 4);
     defer f.deinit();
     var c: Client = undefined;
     try c.subscribe(&f);
@@ -390,13 +390,16 @@ test "a client that stops reading is disconnected and its slot freed" {
     const stream = f.hub.get(0);
     var chunk: [1024]u8 = undefined;
     @memset(&chunk, 'x');
-    // Fill the socket buffers until the stream's own buffer overflows.
-    const sent = for (0..256 * 1024) |i| {
-        stream.send(.{ .data = &chunk }) catch |err| switch (err) {
-            error.StreamClosed => break i,
-            else => return err,
-        };
-    } else return error.TestUnexpectedResult;
-    try t.expect(sent > 0);
+    // Fill the socket buffers, then wait for two heartbeats without progress.
+    var full = false;
+    while (true) stream.send(.{ .data = &chunk }) catch |err| switch (err) {
+        error.BufferFull => {
+            full = true;
+            try io.sleep(.fromMilliseconds(1), .awake);
+        },
+        error.StreamClosed => break,
+        else => return err,
+    };
+    try t.expect(full);
     try f.waitActive(0);
 }

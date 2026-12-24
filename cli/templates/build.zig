@@ -12,7 +12,9 @@ pub fn build(b: *std.Build) void {
     });
     const exe = b.addExecutable(.{ .name = "bazig-app", .root_module = app });
     b.installArtifact(exe);
-    b.step("run", "Serve the app").dependOn(&b.addRunArtifact(exe).step);
+    const run = b.addRunArtifact(exe);
+    run.addPassthruArgs();
+    b.step("run", "Serve the app").dependOn(&run.step);
     const list = b.addRunArtifact(exe);
     list.addArg("routes");
     b.step("routes", "List routes").dependOn(&list.step);

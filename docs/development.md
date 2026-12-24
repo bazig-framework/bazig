@@ -94,7 +94,7 @@ Validation reports the first error. Unsupported media types yield 415, malformed
 
 `APP_ENV=development` sets `Config.development`, which development-only tools such as the [OpenAPI document and reference page](openapi.md#serve-the-document-and-reference-page) require unless exposed explicitly. Only `APP_ENV=development` together with `APP_DEBUG=true` enables diagnostic responses through the environment loader. Unhandled handler errors return an escaped page when Accept starts with `text/html`, otherwise JSON. Production hides the internal error. Keep the development server on loopback.
 
-Routed responses, 404s and 405s carry a process-local `X-Request-Id`. Handlers can read `ctx.request_id`. Setting `config.access_log = bazig.RequestLog.stderr` enables JSON logs, as in the templates. The callback receives the ID, method, route pattern, status and dispatch duration in microseconds. Timing excludes reading the request. A custom sink must be thread-safe. Requests rejected before dispatch have no ID or access record.
+Routed responses, 404s and 405s carry a process-local `X-Request-Id`. Handlers can read `ctx.request_id`. Setting `config.access_log = bazig.RequestLog.stderr` enables JSON logs, as in the templates. The callback receives the ID, method, route pattern, status, dispatch duration in microseconds and the name of the error a handler returned. Without a callback, unhandled errors go to `std.log` as warnings. Timing excludes reading the request. A custom sink must be thread-safe. Requests rejected before dispatch have no ID or access record.
 
 ## Test without a socket
 

@@ -43,7 +43,7 @@ const Room = struct {
     fn receive(room: *Room, _: websocket.Socket, message: websocket.Message) !void {
         try room.mutex.lock(room.io);
         defer room.mutex.unlock(room.io);
-        // `leave` removes a socket whose send fails.
+        // `leave` removes closed sockets; a client that is too far behind misses the message.
         for (room.sockets.items) |socket| socket.send(message.kind, message.data) catch {};
     }
 

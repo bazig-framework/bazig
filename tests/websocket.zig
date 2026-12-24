@@ -450,8 +450,61 @@ test "sends reject what a client could not accept" {
     @memset(big, 'x');
     try t.expectError(error.MessageTooLarge, socket.send(.text, big));
     try t.expectError(error.InvalidMessage, socket.send(.text, "\xff"));
-    try socket.send(.binary, big[0..ws.max_send]);
+    try sendSoon(socket, big[0..ws.max_send]);
     try c.expectFrame(0x82, big[0..ws.max_send]);
+}
+
+/// The previous frame can still occupy the buffer after the client received it.
+fn sendSoon(socket: ws.Socket, data: []const u8) !void {
+    for (0..1000) |_| {
+        return socket.send(.binary, data) catch |err| switch (err) {
+            error.BufferFull => {
+                try io.sleep(.fromMilliseconds(1), .awake);
+                continue;
+            },
+            else => err,
+        };
+    }
+    return error.Timeout;
+}
+
+test "close after a full buffer still delivers the message and the close code" {
+    var f: Fixture = undefined;
+    try f.start(.{ .address = loopback }, .{ .max_sockets = 4 });
+    defer f.deinit();
+    var c: Client = undefined;
+    try c.connect(&f);
+    defer c.stream.close(io);
+    try c.send(0x81, "joined");
+    try c.expectFrame(0x81, "yes");
+    const socket = f.room.get(0);
+    const data: [ws.max_send]u8 = @splat('x');
+    try sendSoon(socket, &data);
+    socket.close(4000);
+    try c.expectFrame(0x82, &data);
+    try c.expectClose(4000);
+}
+
+test "a burst larger than the buffer keeps a reading client connected" {
+    var f: Fixture = undefined;
+    try f.start(.{ .address = loopback }, .{ .max_sockets = 4 });
+    defer f.deinit();
+    var c: Client = undefined;
+    try c.connect(&f);
+    defer c.stream.close(io);
+    try c.send(0x81, "joined");
+    try c.expectFrame(0x81, "yes");
+    const socket = f.room.get(0);
+    const data: [9000]u8 = @splat('x');
+    for (0..200) |_| {
+        for (0..3) |_| if (socket.send(.binary, &data)) |_| {
+            try c.expectFrame(0x82, &data);
+        } else |err| {
+            try t.expectEqual(error.BufferFull, err);
+        };
+    }
+    try sendSoon(socket, "last");
+    try c.expectFrame(0x82, "last");
 }
 
 test "routes reject unusable limits" {

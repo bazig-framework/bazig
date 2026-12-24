@@ -1,6 +1,6 @@
 # Guide HTTP/1.1
 
-<!-- source-sha256: ea9a3b12a2a2c1ec2f87800b174b1cb5fa0d25475b0ebd1b25f3d9d10077d5b0 -->
+<!-- source-sha256: b4ce99d22b3c43dcdd14838a43bd6805d7cbbf45b3390a28d62248ca03f554e9 -->
 
 ## Démarrer une application
 
@@ -114,11 +114,11 @@ try app.sse("/notices", "notices", .{ .max_streams = 100 }, notices);
 ```
 
 - `ctx.sse()` renvoie une poignée `bazig.sse.Stream`, ou `null` si la réponse est terminée. La réponse vaut 503 avec `Retry-After: 1` quand la route atteint `max_streams` ou le serveur `streams`. HEAD reçoit uniquement les en-têtes. Un appel depuis une route ordinaire renvoie `error.NotStreamRoute`.
-- `stream.send(.{ .event = "badge", .id = "42", .retry = 5000, .data = "3" })` met un événement en file d’attente depuis n’importe quel thread. `data` accepte plusieurs lignes. `event` et `id` rejettent CR, LF et NUL avec `error.InvalidEvent`. Chaque flux dispose de `bazig.sse.buffer_bytes` (16 Kio) de mémoire tampon. Un événement plus volumineux renvoie `error.EventTooLarge`. Un client qui accumule autant de retard est déconnecté.
-- `send` renvoie `error.StreamClosed` si le client est parti, si le flux a pris du retard, si `stream.close()` a été appelé ou si le serveur s’arrête. Abandonnez alors la poignée. Les poignées sont des valeurs copiables, valides jusqu’à `server.deinit()`.
+- `stream.send(.{ .event = "badge", .id = "42", .retry = 5000, .data = "3" })` met un événement en file d’attente depuis n’importe quel thread. `data` accepte plusieurs lignes. `event` et `id` rejettent CR, LF et NUL avec `error.InvalidEvent`. Chaque flux dispose de `bazig.sse.buffer_bytes` (16 Kio) de mémoire tampon. Un événement plus volumineux renvoie `error.EventTooLarge`. `error.BufferFull` signale que des événements précédents attendent encore : le flux reste ouvert, donc ignorez l’événement ou réessayez peu après. Un client qui n’accepte aucune donnée pendant un intervalle de battement complet est déconnecté.
+- `send` renvoie `error.StreamClosed` si le client est parti ou a été déconnecté, si `stream.close()` a été appelé ou si le serveur s’arrête. Abandonnez alors la poignée. Les poignées sont des valeurs copiables, valides jusqu’à `server.deinit()`.
 - L’application gère ses poignées, par exemple par utilisateur, et leur envoie des événements depuis des [écouteurs](../events.md) ou un [abonné Redis](../redis.md#publish-and-subscribe) pour une diffusion entre processus. Bazig ne tient pas de registre de canaux ni de diffusion. Lisez `Last-Event-ID` avec `ctx.header("last-event-id")`. La retransmission des événements manqués est à la charge de l’application.
 - À l’arrêt, les flux se terminent proprement. Les flux dont le client reste connecté sont interrompus après `drain_ms`.
-- Le serveur alloue `streams * buffer_bytes` (4 Mio par défaut) et lance la boucle uniquement si l’application enregistre une route SSE ou WebSocket. Les événements mis en file sont écrits aussitôt sous Linux et en environ 10 ms ailleurs.
+- Le serveur alloue environ `streams * buffer_bytes` (4 Mio par défaut) et lance la boucle uniquement si l’application enregistre une route SSE ou WebSocket. Les événements mis en file sont écrits aussitôt sous Linux et en environ 10 ms ailleurs.
 - Les documents OpenAPI et les clients générés omettent les routes SSE. Dans les navigateurs, utilisez `EventSource`.
 
 Les navigateurs autorisent six connexions HTTP/1.1 par origine. Bazig utilise HTTP/1.1. En production, placez SSE derrière un proxy HTTP/2 côté navigateur qui transmet le flux sans mise en tampon. Bazig envoie `X-Accel-Buffering: no` pour nginx et Caddy transmet les événements au fil de l’eau par défaut. Fixez le délai de lecture du proxy à une durée supérieure à `heartbeat_ms`.

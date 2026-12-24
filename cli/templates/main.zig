@@ -20,16 +20,13 @@ pub fn main(init: std.process.Init) !void {
         try app.writeRoutes(&output.interface);
         return output.interface.flush();
     }
+    if (args.len > 1) return error.InvalidCommand;
     const server = try bazig.Server.start(&app, init.io);
     defer server.deinit();
     try output.interface.print("http://{f}\n", .{server.address()});
     try output.interface.flush();
-    var input_buf: [64]u8 = undefined;
-    var input = std.Io.File.stdin().readerStreaming(init.io, &input_buf);
-    _ = input.interface.takeByte() catch |err| switch (err) {
-        error.EndOfStream => return,
-        else => return err,
-    };
+    // Service managers and containers start the app with standard input closed.
+    try bazig.shutdown.wait(init.io, .{ .stdin = config.development });
 }
 
 test {

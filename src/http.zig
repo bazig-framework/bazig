@@ -879,12 +879,13 @@ pub fn processWith(app: *const Application, space: *Workspace, io: std.Io, reque
     var response: Response = .{ .request = request, .stopping = stopping, .link = link, .defer_flush = defer_flush, .defer_hook = defer_hook, .id = formatUint(&digits, id) };
     var pattern: []const u8 = "-";
     var metric_route: []const u8 = "-";
+    var failure: ?[]const u8 = null;
     const log = app.config.access_log;
     const timed = log != null or metrics != null;
     const start = if (timed) std.Io.Timestamp.now(io, .awake) else std.Io.Timestamp.zero;
     defer if (timed and !response.deferred) {
         const elapsed = @max(0, start.durationTo(std.Io.Timestamp.now(io, .awake)).toNanoseconds());
-        if (log) |emit| emit(.{ .request_id = id, .correlation_id = correlation_id, .method = @tagName(request.head.method), .route = pattern, .status = @backingInt(response.status), .duration_us = @intCast(@divTrunc(elapsed, 1000)) });
+        if (log) |emit| emit(.{ .request_id = id, .correlation_id = correlation_id, .method = @tagName(request.head.method), .route = pattern, .status = @backingInt(response.status), .duration_us = @intCast(@divTrunc(elapsed, 1000)), .@"error" = failure });
         if (metrics) |registry| registry.observeHttp(metric_route, @tagName(request.head.method), @intCast(@backingInt(response.status)), @intCast(elapsed));
     };
     switch (found) {
@@ -924,7 +925,9 @@ pub fn processWith(app: *const Application, space: *Workspace, io: std.Io, reque
             var failed = true;
             defer if (link) |l| l.finish(failed);
             ctx.next() catch |err| {
+                failure = @errorName(err);
                 if (response.committed or response.deferred or err == error.Canceled) return false;
+                if (log == null) std.log.warn("request {d} failed on {s}: {t}", .{ id, pattern, err });
                 if (err == error.OutOfMemory) {
                     try response.send(.service_unavailable, "Service Unavailable");
                 } else if (app.config.diagnostics) {

@@ -29,7 +29,8 @@ async function startServer(assetVersion) {
       BAZIG_DEV_RELOAD: "1",
       BAZIG_ASSET_VERSION: assetVersion,
     },
-    stdio: ["pipe", "pipe", "pipe"],
+    // Empty input, as under systemd: the app must keep serving.
+    stdio: ["ignore", "pipe", "pipe"],
   });
   let stdout = "";
   let stderr = "";
@@ -56,10 +57,10 @@ async function startServer(assetVersion) {
 async function stopServer(proc) {
   if (!proc || proc.exitCode !== null) return;
   const exited = new Promise((resolve) => proc.once("exit", resolve));
-  proc.stdin.end();
+  proc.kill();
   const winner = await Promise.race([exited.then(() => "exited"), sleep(5000).then(() => "timeout")]);
   if (winner === "timeout") {
-    proc.kill();
+    proc.kill("SIGKILL");
     await exited;
   }
 }
@@ -332,5 +333,5 @@ try {
   chrome.kill();
   await stopServer(server);
   await sleep(200);
-  fs.rmSync(profileDir, { recursive: true, force: true });
+  fs.rmSync(profileDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 }

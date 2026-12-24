@@ -181,8 +181,7 @@ fn vueFile(dir: Dir, io: std.Io, arena: std.mem.Allocator, options: Options, com
             \\        .{ .name = "bazig_services", .module = dep.module("bazig_services") },
         ;
         const build = try replaceSource(arena, source, "    const imports: []const std.Build.Module.Import = &.{", imports);
-        const with_run = try replaceSource(arena, build, "const run = b.addRunArtifact(exe);", "const run = b.addRunArtifact(exe);\n    run.addPassthruArgs();");
-        return file(dir, io, name, try @import("auth_files.zig").driverBuildLine(arena, with_run, options.db.module()));
+        return file(dir, io, name, try @import("auth_files.zig").driverBuildLine(arena, build, options.db.module()));
     }
     if (comptime eq(u8, name, "src/main.zig")) {
         const main = comptime splice(@embedFile("templates/auth/src/main.zig"), "        identity.translations = notifications.Identity.Translations.of(&@import(\"views.zig\").lang, \"Bazig\");",

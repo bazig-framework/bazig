@@ -102,7 +102,7 @@ pub const Event = struct
 pub const Limits = struct
 pub const Route = struct
 pub const Stream = struct
-    pub fn send(s: Stream, event: Event) error{ StreamClosed, InvalidEvent, EventTooLarge }!void
+    pub fn send(s: Stream, event: Event) error{ StreamClosed, BufferFull, InvalidEvent, EventTooLarge }!void
     pub fn close(s: Stream) void
 pub const Link = struct
     pub fn start(link: *Link, route: *Route, res: *Response) !?Stream
@@ -119,7 +119,7 @@ pub const Kind = enum { text, binary };
 pub const Message = struct { kind: Kind, data: []const u8 };
 pub fn Handlers(comptime State: type) type
 pub const Socket = struct
-    pub fn send(s: Socket, kind: Kind, data: []const u8) error{ StreamClosed, MessageTooLarge, InvalidMessage }!void
+    pub fn send(s: Socket, kind: Kind, data: []const u8) error{ StreamClosed, BufferFull, MessageTooLarge, InvalidMessage }!void
     pub fn close(s: Socket, code: u16) void
 # src/workspace.zig
 pub fn init(gpa: std.mem.Allocator, config: Config) !Workspace

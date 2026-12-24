@@ -136,10 +136,12 @@ test "request ids correlate structured logs and development errors without expos
     try t.expectEqual(try std.fmt.parseInt(u64, id, 10), Log.event.?.request_id);
     try t.expectEqual(500, Log.event.?.status);
     try t.expectEqualStrings("/users/:id", Log.event.?.route);
+    try t.expectEqualStrings("ExampleFailure", Log.event.?.@"error".?);
     var miss = try client.get("/missing");
     defer miss.deinit();
     try t.expect(!std.mem.eql(u8, id, miss.header("X-Request-Id").?));
     try t.expectEqual(404, Log.event.?.status);
+    try t.expectEqual(null, Log.event.?.@"error");
 }
 
 test "development HTML reports the route with escaping and stays off in production" {

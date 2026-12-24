@@ -470,7 +470,8 @@ test "S3 reconnects after the server closed its idle connections" {
             defer _ = other.cancel(t.io) catch {};
             try t.expect(try d.exists("b"));
             try t.expect(try other.await(t.io));
-            try t.expectError(error.Canceled, idle.cancel(t.io));
+            // Windows can cancel the second reply after its bytes reached the client.
+            if (idle.cancel(t.io)) |_| return error.TestUnexpectedResult else |err| if (err != error.WriteFailed) try t.expectEqual(error.Canceled, err);
         }
         try t.expectEqual(2, f.client.connection_pool.free_len);
         var server = try t.io.concurrent(Fixture.run, .{ &f, steps });

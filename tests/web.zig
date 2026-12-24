@@ -277,6 +277,10 @@ fn raiseTerm(io: std.Io) void {
 
 test "shutdown waits for SIGTERM on Linux" {
     if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    // The build runner stops a test that timed out with SIGTERM and would wait forever otherwise.
+    var previous: std.posix.Sigaction = undefined;
+    std.posix.sigaction(.TERM, null, &previous);
+    defer std.posix.sigaction(.TERM, &previous, null);
     var raiser = try t.io.concurrent(raiseTerm, .{t.io});
     defer raiser.cancel(t.io);
     try b.shutdown.wait(t.io, .{ .stdin = false });

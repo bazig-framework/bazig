@@ -10,7 +10,7 @@ Bazig gives three signals, all opt-in and all local to the process: access logs,
 
 ## Access log
 
-Each routed request writes one JSON object: request ID, method, route pattern, status, dispatch time in microseconds and a `correlation_id` that follows the request into queue jobs and events. Timing excludes reading the request, and requests rejected before dispatch have no record. Under systemd the records land in the journal; ship them from there. The `X-Request-Id` response header carries the same ID, so quote it in a bug report and grep for it.
+Each routed request writes one JSON object: request ID, method, route pattern, status, dispatch time in microseconds and a `correlation_id` that follows the request into queue jobs and events. When a handler returns an error, an `error` field holds its name. Timing excludes reading the request, and requests rejected before dispatch have no record. Under systemd the records land in the journal; ship them from there. The `X-Request-Id` response header carries the same ID, so quote it in a bug report and grep for it.
 
 ## Health
 

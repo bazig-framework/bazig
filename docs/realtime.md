@@ -116,7 +116,7 @@ pub fn install(app: *bazig.Application, room: *Room) !void {
 - **State.** `state` is passed to every callback and copied into 32 bytes. Pass a pointer for anything larger, and don't borrow request storage. `close` runs exactly once for each socket the handler received, after its last message, so it is the place to free per-connection state.
 - **Order.** The first message is read after the handler returns. Callbacks of one socket run one at a time and in order. Callbacks of different sockets run concurrently, on at most `BAZIG_WORKERS` tasks. They have no deadline, so bound the I/O they do. While one runs, that socket is not read and its client is slowed down by TCP.
 - **Messages.** `message.data` is one whole message, valid until the callback returns. Fragments are joined and text is checked to be UTF-8.
-- **Sending.** `socket.send(.text, data)` queues a message from any thread. It returns `error.MessageTooLarge` past `bazig.websocket.max_send`, `error.InvalidMessage` for text that is not UTF-8 and `error.StreamClosed` once the socket is closing.
+- **Sending.** `socket.send(.text, data)` queues a message from any thread. It returns `error.MessageTooLarge` past `bazig.websocket.max_send`, `error.InvalidMessage` for text that is not UTF-8, `error.BufferFull` while earlier messages leave no room and `error.StreamClosed` once the socket is closing. After `error.BufferFull` the socket stays open: skip the message, retry shortly, or close the socket when the client must not miss one. Handle it inside callbacks too, since `try socket.send(...)` there turns it into a callback error, which closes the socket.
 - **Closing.** `socket.close(code)` sends what is queued and then the close code. A callback error closes with 1011, a stopping server with 1001, a message past `max_message` with 1009 and a protocol error with 1002 or 1007.
 - **Refusals.** `ctx.websocket` returns null after replying: 426 to an ordinary request, 403 to a foreign origin, 400 to data sent ahead of the reply and 503 past a cap.
 
@@ -136,7 +136,7 @@ A stream or socket lives in the process that accepted it. When a queue worker or
 | Streams or sockets per route | `max_streams`, `max_sockets` | Route options |
 | Message a client may send | `max_message`, 16 KiB by default | Held in memory for each open socket |
 | Message the server sends | 16,380 bytes (`bazig.websocket.max_send`) | `error.MessageTooLarge` |
-| Bytes queued per stream | 16 KiB (`bazig.sse.buffer_bytes`) | A slower client is disconnected |
+| Bytes queued per stream | 16 KiB (`bazig.sse.buffer_bytes`) | `error.BufferFull`; a client that accepts nothing for a whole `heartbeat_ms` interval is disconnected |
 | Event size | 16 KiB | `error.EventTooLarge` |
 | Heartbeat | `heartbeat_ms` | Comment line, or a ping that must be answered before the next one |
 | Drain on shutdown | `drain_ms` | Streams still open afterwards are aborted and waiting callbacks are canceled |

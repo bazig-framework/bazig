@@ -276,7 +276,8 @@ class VueSpaStarter(unittest.TestCase):
                     [str(exe)],
                     cwd=app / "zig-out",
                     env=env,
-                    stdin=subprocess.PIPE,
+                    # Empty input, as under systemd: the app must keep serving.
+                    stdin=subprocess.DEVNULL,
                     stdout=subprocess.PIPE,
                     stderr=subprocess.PIPE,
                     text=True,
@@ -294,9 +295,10 @@ class VueSpaStarter(unittest.TestCase):
                             timeout=120,
                         )
                     finally:
-                        server.stdin.close()
+                        server.terminate()
                         server.wait(timeout=30)
-                self.assertEqual(server.returncode, 0)
+                if os.name != "nt":
+                    self.assertEqual(server.returncode, 0)
 
 
 if __name__ == "__main__":

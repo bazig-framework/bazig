@@ -41,13 +41,15 @@ pub fn Handlers(comptime State: type) type {
 pub const Socket = struct {
     stream: sse.Stream,
 
-    /// Queues one message. Returns `error.StreamClosed` once the client left, fell
-    /// `sse.buffer_bytes` behind or either side started closing; drop the handle then.
-    pub fn send(s: Socket, kind: Kind, data: []const u8) error{ StreamClosed, MessageTooLarge, InvalidMessage }!void {
+    /// Queues one message. Returns `error.StreamClosed` once the client left or either side started
+    /// closing; drop the handle then. `error.BufferFull` means that queued messages leave no room
+    /// for this one: the socket stays open, so skip the message, retry shortly or call `close`.
+    pub fn send(s: Socket, kind: Kind, data: []const u8) error{ StreamClosed, BufferFull, MessageTooLarge, InvalidMessage }!void {
         if (data.len > max_send) return error.MessageTooLarge;
         if (kind == .text and !std.unicode.utf8ValidateSlice(data)) return error.InvalidMessage;
         s.stream.enqueue(Frame{ .opcode = if (kind == .text) .text else .binary, .data = data }) catch |err| switch (err) {
             error.StreamClosed => return error.StreamClosed,
+            error.BufferFull => return error.BufferFull,
             error.EventTooLarge => unreachable,
         };
     }

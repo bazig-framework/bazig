@@ -439,5 +439,5 @@ try {
 } finally {
   proc.kill();
   await sleep(200);
-  fs.rmSync(profileDir, { recursive: true, force: true });
+  fs.rmSync(profileDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 }

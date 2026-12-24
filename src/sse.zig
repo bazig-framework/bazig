@@ -18,6 +18,8 @@ const websocket = @import("websocket.zig");
 const Registry = @import("metrics.zig").Registry;
 
 pub const buffer_bytes = 16 * 1024;
+/// Extra room for the control frames that follow a full buffer.
+const slot_bytes = buffer_bytes + 256;
 // shortcut: outside Linux, queued events wait up to one tick while streams are open, add a wake
 // socket if latency matters there.
 const tick: Io.Clock.Duration = .{ .raw = .fromMilliseconds(10), .clock = .awake };
@@ -74,9 +76,10 @@ pub const Stream = struct {
     index: u32,
     generation: u32,
 
-    /// Returns `error.StreamClosed` once the client left, the stream fell `buffer_bytes` behind or
-    /// the server is stopping; drop the handle then.
-    pub fn send(s: Stream, event: Event) error{ StreamClosed, InvalidEvent, EventTooLarge }!void {
+    /// Returns `error.StreamClosed` once the client left or the server is stopping; drop the handle
+    /// then. `error.BufferFull` means that queued events leave no room for this one: the stream
+    /// stays open, so skip the event, retry shortly or call `close`.
+    pub fn send(s: Stream, event: Event) error{ StreamClosed, BufferFull, InvalidEvent, EventTooLarge }!void {
         return s.enqueue(event);
     }
 
@@ -86,14 +89,9 @@ pub const Stream = struct {
         defer pool.mutex.unlock(pool.io);
         const slot = pool.find(s) orelse return error.StreamClosed;
         slot.compact();
-        var w: Io.Writer = .fixed(slot.out[slot.len..]);
+        var w: Io.Writer = .fixed(slot.out[@min(slot.len, buffer_bytes)..buffer_bytes]);
         item.write(&w) catch |err| switch (err) {
-            error.WriteFailed => {
-                if (slot.sent == slot.len) return error.EventTooLarge;
-                slot.dead = true;
-                pool.signal();
-                return error.StreamClosed;
-            },
+            error.WriteFailed => return if (slot.sent == slot.len) error.EventTooLarge else error.BufferFull,
             else => |e| return e,
         };
         slot.len += w.buffered().len;
@@ -198,6 +196,8 @@ const Slot = struct {
     reading: bool = false,
     writing: bool = false,
     dead: bool = false,
+    /// Bytes were already waiting at the last heartbeat and none has left since.
+    stalled: bool = false,
     ending: bool = false,
     abort_at: ?Io.Clock.Timestamp = null,
 
@@ -235,12 +235,18 @@ const Slot = struct {
     }
 
     fn beat(s: *Slot) void {
-        const session = s.session orelse return s.queue(": \n\n");
         // While a callback runs nothing is read, so silence proves nothing.
-        if (!session.heard and s.reading) {
+        const silent = if (s.session) |session| !session.heard and s.reading else false;
+        if (silent or s.stalled) {
             s.dead = true;
             return;
         }
+        // Waiting bytes test the connection as well as a heartbeat would.
+        if (s.sent < s.len) {
+            s.stalled = true;
+            return;
+        }
+        const session = s.session orelse return s.queue(": \n\n");
         session.heard = false;
         s.queueFrame(.ping, "");
     }
@@ -373,7 +379,7 @@ pub const Pool = struct {
     pub fn init(gpa: std.mem.Allocator, io: Io, streams: usize, heartbeat_ms: u32, drain_ms: u32, metrics: ?*Registry) !Pool {
         const slots = try gpa.alloc(Slot, streams);
         errdefer gpa.free(slots);
-        const bytes = try gpa.alloc(u8, streams * buffer_bytes);
+        const bytes = try gpa.alloc(u8, streams * slot_bytes);
         errdefer gpa.free(bytes);
         const storage = try gpa.alloc(Io.Operation.Storage, 2 * streams + @intFromBool(is_linux));
         errdefer gpa.free(storage);
@@ -382,7 +388,7 @@ pub const Pool = struct {
             if (linux.errno(rc) != .SUCCESS) return error.SystemResources;
             break :file Io.File{ .handle = @intCast(rc), .flags = .{ .nonblocking = true } };
         };
-        for (slots, 0..) |*slot, i| slot.* = .{ .out = bytes[i * buffer_bytes ..][0..buffer_bytes] };
+        for (slots, 0..) |*slot, i| slot.* = .{ .out = bytes[i * slot_bytes ..][0..slot_bytes] };
         return .{
             .io = io,
             .gpa = gpa,
@@ -558,7 +564,10 @@ pub const Pool = struct {
                     slot.received(Slot.moved(done.result));
                 } else {
                     slot.writing = false;
-                    if (Slot.moved(done.result)) |sent| slot.sent += sent else slot.dead = true;
+                    if (Slot.moved(done.result)) |sent| {
+                        slot.sent += sent;
+                        slot.stalled = false;
+                    } else slot.dead = true;
                     if (slot.sent == slot.len) {
                         slot.sent = 0;
                         slot.len = 0;

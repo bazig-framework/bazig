@@ -27,6 +27,26 @@ def live_env():
     return env
 
 
+def check_runs_without_stdin(exe, cwd):
+    """Under systemd standard input is empty: a production app must keep serving until it is told to stop."""
+    env = dict(os.environ, APP_ENV="production", APP_HOST="127.0.0.1", APP_PORT="0")
+    with subprocess.Popen([str(exe)], cwd=cwd, env=env, stdin=subprocess.DEVNULL,
+                          stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True) as server:
+        try:
+            base = server.stdout.readline().strip()
+            try:
+                raise AssertionError(f"exited with {server.wait(timeout=1)}")
+            except subprocess.TimeoutExpired:
+                pass
+            with urllib.request.urlopen(base + "/", timeout=10) as response:
+                assert response.status == 200, response.status
+        finally:
+            server.terminate()
+            server.wait(timeout=30)
+    if os.name != "nt":
+        assert server.returncode == 0, server.returncode
+
+
 class Projects(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory(dir=ROOT.parent, prefix="bazig tests ")
@@ -53,13 +73,17 @@ class Projects(unittest.TestCase):
         self.cwd = starter
         self.cli("test")
         self.assertIn("GET\t/\thome", self.cli("routes"))
+        subprocess.run(["zig", "build"], cwd=self.cwd, check=True, timeout=120)
+        check_runs_without_stdin(starter / "zig-out/bin" / ("bazig-app.exe" if os.name == "nt" else "bazig-app"), starter)
         for name in ("Caddyfile", "nginx.conf", "Dockerfile", "demo-blog.service", "demo-blog.env.example"):
             self.assertTrue((starter / "deploy" / name).is_file(), name)
         self.assertNotIn("@", (starter / "deploy/Dockerfile").read_text().replace("@sha", ""))
         self.assertIn("APP_ENV is development", self.cli("deploy:check", ok=False))
         production = dict(os.environ, APP_ENV="production", APP_DEBUG="false", SESSION_SECURE_COOKIE="true",
                           BAZIG_APP_KEY="AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=")
-        self.assertIn("0 errors", self.cli("deploy:check", env=production))
+        checked = self.cli("deploy:check", env=production)
+        self.assertIn("0 errors", checked)
+        self.assertIn("migration status unavailable", checked)
 
     def test_watch(self):
         self.cli("new", "live-app", "--api")

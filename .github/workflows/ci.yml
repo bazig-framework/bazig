@@ -1,0 +1,160 @@
+name: Bazig CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: Zig 0.17.1 on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+        with:
+          version: '0.17.1'
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '24'
+      - run: zig version
+      - name: Install system SQLite, OpenSSL and Brotli libraries
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libsqlite3-dev libssl-dev libbrotli-dev
+      - name: Let Chromium use its sandbox on Ubuntu 24.04
+        if: runner.os == 'Linux'
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - name: Install pinned TypeScript and Vite for generator tests
+        run: |
+          npm install --prefix .zig-cache/typescript typescript@7.0.2
+          npm install --prefix .zig-cache/vite vite@8.4.4
+      - run: zig fmt --check build.zig build.zig.zon src tests examples benchmarks cli
+      - run: zig build
+      - name: Check the public API snapshot and documentation
+        run: |
+          python tests/api_surface.py
+          python tests/docs.py
+      - name: Test generated applications and live reload
+        run: python tests/cli.py -v
+      - run: python -B tests/make.py -v
+      - name: Check WebSocket chat with Node and Chromium clients
+        run: python tests/chat.py -v
+      - name: Check Journal end to end
+        run: python tests/journal.py
+      - name: Check Journal editor build and browser journey
+        run: python tests/journal_editor.py -v
+      - name: Check services typed contracts and generated client
+        run: python tests/services_client.py -v
+      - name: Install Redis for the services notification browser proof
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y redis-server
+      - name: Check services live notification badge across processes
+        if: runner.os == 'Linux'
+        run: python tests/services_browser.py -v
+      - name: Check full-stack example, browser journey and generated client
+        run: python tests/fullstack.py -v
+      - name: Check generator, localization, view, contract, OpenAPI, feed, metrics and client build suites
+        run: |
+          python tests/feed.py -v
+          python tests/metrics.py -v
+          python tests/lang_build.py -v
+          python tests/view_build.py -v
+          python tests/typescript_build.py -v
+          python tests/contract_build.py -v
+          python tests/openapi_build.py -v
+          python tests/client_build.py -v
+      - name: Check frontend tooling, Vue starters and Identity modes
+        run: |
+          python tests/frontend_tooling.py -v
+          python tests/vue_spa.py -v
+          python tests/inertia_vue.py -v
+          python tests/vue_identity.py -v
+      - run: zig build test --test-timeout 15s --summary all
+      - run: zig build test --test-timeout 15s -Doptimize=safe
+      - run: zig build test --test-timeout 15s -Dsqlite=system
+      - name: Check optional Linux TLS and Brotli support
+        if: runner.os == 'Linux'
+        run: |
+          zig build test-http -Dtls=openssl -Dbrotli=system --test-timeout 15s --summary all
+          zig build test-http -Dtls=openssl -Dbrotli=system -Doptimize=safe --test-timeout 15s --summary all
+      - run: zig build bench -Doptimize=fast
+      - run: zig build bench-data -Doptimize=fast
+      - run: zig build bench-services -Doptimize=fast
+      - name: Interrupt a worker process and recover its chain
+        run: zig build test-worker-recovery
+      - run: zig build -Doptimize=fast
+      - name: Verify API responses and collect loopback measurements
+        run: python benchmarks/loopback.py --count 1000
+
+  databases:
+    name: Live PostgreSQL, MySQL and Redis on Linux
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:17@sha256:1b1eb5b6a5814539681da4115da7c68dba070af277f94e0a771b05d3b2ff4b3a
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: ci_password
+          POSTGRES_DB: bazig_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+      mysql:
+        image: mysql:8.4@sha256:2eefa37102820b382a2655dd5f0d3c237dc9e7101881cf8606f0552b134676ac
+        env:
+          MYSQL_ROOT_PASSWORD: ci_password
+          MYSQL_DATABASE: bazig_test
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd "mysqladmin ping -h 127.0.0.1 -pci_password"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+        with:
+          version: '0.17.1'
+      - name: Run live PostgreSQL and MySQL integration suites
+        env:
+          BAZIG_TEST_POSTGRES_URL: postgres://postgres:ci_password@127.0.0.1:5432/bazig_test?sslmode=disable
+          BAZIG_TEST_MYSQL_URL: mysql://root:ci_password@127.0.0.1:3306/bazig_test?sslmode=disable
+        run: |
+          zig build test-postgres --test-timeout 15s
+          zig build test-mysql --test-timeout 15s
+          zig build test-schema --test-timeout 15s
+          zig build test-mapper --test-timeout 15s
+          zig build test-factory --test-timeout 15s
+          zig build test-auth --test-timeout 15s
+          zig build test-cache -Dlive-cache=true --test-timeout 15s
+          zig build test-queue -Dlive-queue=true --test-timeout 15s
+          zig build test-events -Dlive-events=true --test-timeout 15s
+          zig build test-notifications -Dlive-notifications=true --test-timeout 15s
+          zig build test-scheduler -Dlive-scheduler=true --test-timeout 15s
+      - name: Install Redis for the disposable-server runner
+        run: sudo apt-get update && sudo apt-get install -y redis-server
+      - name: Run Redis, shared cache and distributed lock tests
+        env:
+          BAZIG_TEST_POSTGRES_URL: postgres://postgres:ci_password@127.0.0.1:5432/bazig_test?sslmode=disable
+          BAZIG_TEST_MYSQL_URL: mysql://root:ci_password@127.0.0.1:3306/bazig_test?sslmode=disable
+        run: python3 tests/redis.py /usr/bin/redis-server
+      - name: Run the live suites against the oldest and newest supported servers
+        run: python3 tests/compatibility.py

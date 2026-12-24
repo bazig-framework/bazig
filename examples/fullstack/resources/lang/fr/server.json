@@ -1,0 +1,12 @@
+{
+  "error.unauthorized": "Connectez-vous pour continuer.",
+  "error.forbidden": "Vous n’êtes pas autorisé à modifier ce projet.",
+  "error.stale": "Rechargez le formulaire et réessayez.",
+  "error.verify": "Vérifiez d’abord votre adresse e-mail.",
+  "error.not_found": "Projet introuvable.",
+  "account.invalid_login": "Adresse e-mail ou mot de passe incorrect.",
+  "account.invalid_register": "Vérifiez l’identifiant, l’adresse e-mail et le mot de passe.",
+  "account.invalid_verify": "Vérifiez le code de validation.",
+  "account.verified_notice": "Adresse e-mail vérifiée. Vous pouvez vous connecter.",
+  "account.verify_sent": "Consultez le code de vérification envoyé à votre adresse."
+}

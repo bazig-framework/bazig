@@ -1,0 +1,107 @@
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+class ViewBuild(unittest.TestCase):
+    def setUp(self):
+        cache = ROOT / ".zig-cache"
+        cache.mkdir(exist_ok=True)
+        temp = tempfile.TemporaryDirectory(dir=cache, prefix="view tests ")
+        self.addCleanup(temp.cleanup)
+        self.page = Path(temp.name) / "article.bz.html"
+
+    def run_build(self, cwd, *args, ok=True):
+        result = subprocess.run(
+            ["zig", "build", "--summary", "all", "--color", "off", *args],
+            cwd=cwd, capture_output=True, text=True, errors="replace", timeout=180,
+        )
+        log = result.stdout + result.stderr
+        self.assertEqual(result.returncode == 0, ok, log)
+        return log
+
+    def build(self, ok):
+        path = self.page.relative_to(ROOT).as_posix()
+        return self.run_build(ROOT, "test-view", f"-Dview-fixture={path}", ok=ok)
+
+    def test_public_build_helper(self):
+        app = self.page.parent
+        (app / "build.zig.zon").write_text("""\
+.{
+    .name = .view_consumer,
+    .version = "0.0.0",
+    .fingerprint = 0x2d1a7130a411bf2d,
+    .dependencies = .{ .bazig = .{ .path = "../.." } },
+    .paths = .{""},
+}
+""", encoding="utf-8")
+        (app / "build.zig").write_text("""\
+const std = @import("std");
+
+pub fn build(b: *std.Build) void {
+    const dep = b.dependency("bazig", .{});
+    const views = @import("bazig").views(b, dep);
+    const page = views.compile(b.path("page.bz.html"));
+    page.addImport("card", views.compile(b.path("card.bz.html")));
+    const tests = b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("app.zig"),
+        .target = b.graph.host,
+        .imports = &.{.{ .name = "page", .module = page }},
+    }) });
+    b.default_step.dependOn(&b.addRunArtifact(tests).step);
+}
+""", encoding="utf-8")
+        (app / "page.bz.html").write_text("<p>{{ title }}</p>", encoding="utf-8")
+        (app / "card.bz.html").write_text("{{ missing }}", encoding="utf-8")
+        (app / "app.zig").write_text("""\
+const std = @import("std");
+
+test "render a page" {
+    var buffer: [64]u8 = undefined;
+    var out = std.Io.Writer.fixed(&buffer);
+    try @import("page").render(&out, .{ .title = "Bazig" });
+    try std.testing.expectEqualStrings("<p>Bazig</p>", out.buffered());
+}
+""", encoding="utf-8")
+        self.run_build(app)
+        (app / "page.bz.html").write_text("@include(card, title)", encoding="utf-8")
+        log = self.run_build(app, ok=False)
+        self.assertIn("unknown field 'missing'", log)
+        self.assertIn("card.bz.html:1:1", log)
+        self.assertIn("included from", log)
+        self.assertIn("page.bz.html:1:1", log)
+
+    def test_incremental_build(self):
+        self.page.write_bytes((ROOT / "tests/views/page.bz.html").read_bytes())
+        self.assertRegex(self.build(ok=True), r"run exe bazig-viewc .* success")
+        repeat = self.build(ok=True)
+        self.assertRegex(repeat, r"run exe bazig-viewc .* cached")
+        self.assertNotRegex(repeat, r"run exe bazig-viewc .* success")
+        self.page.write_bytes(b"<main>\r\n  @if (user) |u| {")
+        log = self.build(ok=False)
+        self.assertIn("article.bz.html:2:3", log)
+        self.assertIn("@if (user) |u| {", log)
+        self.assertIn("unclosed block", log)
+
+    def test_source_limit(self):
+        self.page.write_bytes(b"x" * ((1 << 20) + 1))
+        log = self.build(ok=False)
+        self.assertIn("article.bz.html: template exceeds 1 MiB", log)
+
+    def test_typed_diagnostics(self):
+        for expression, reason in (("{{ missing }}", "unknown field 'missing'"),
+                                   ("@if (title) {x}", "expected bool")):
+            with self.subTest(expression=expression):
+                self.page.write_text(f"<main>\n  {expression}\n</main>", encoding="utf-8")
+                log = self.build(ok=False)
+                self.assertIn("article.bz.html:2:3", log)
+                self.assertIn(expression, log)
+                self.assertIn(reason, log)
+
+
+if __name__ == "__main__":
+    unittest.main()

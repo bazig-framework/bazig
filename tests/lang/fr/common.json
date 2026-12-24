@@ -1,0 +1,7 @@
+{
+  "hello": "Bonjour, {name} !",
+  "title": "Conditions d’utilisation",
+  "items": { "=0": "Aucun article", "one": "{count} article", "many": "{count} d’articles", "other": "{count} articles" },
+  "braces": "Écrivez {{name}} tel quel",
+  "total": "Total : {amount}"
+}

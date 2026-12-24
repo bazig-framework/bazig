@@ -1,0 +1,7 @@
+<h1>{{ t.text("identity.retry") }}</h1>
+<p role="alert">{{ message }}</p>
+<nav>
+  <a href="/login">{{ t.text("auth.login.title") }}</a>
+  @if (register_enabled) {<a href="/register">{{ t.text("identity.register") }}</a>}
+  <a href="/forgot">{{ t.text("identity.forgot") }}</a>
+</nav>

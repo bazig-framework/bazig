@@ -1,0 +1,24 @@
+.{
+    .name = .bazig,
+    .version = "0.1.0",
+    .fingerprint = 0x98c58ac5e5b3514b,
+    .minimum_zig_version = "0.17.1",
+    .dependencies = .{
+        // SQLite 3.55.0 amalgamation. sqlite.org publishes this archive's SHA3-256 as
+        // d1ae05ff834bde94ce8d795034d3727ea12fae09711b96703539ba580b824214.
+        .sqlite = .{
+            .url = "https://sqlite.org/2026/sqlite-amalgamation-3550000.zip",
+            .hash = "N-V-__8AAPRWtQD9EgYrDke0CIdhKw8pWf9S_s3ljxZ_gzhD",
+            .lazy = true,
+        },
+        // Scalar API Reference 1.88.1 (MIT), fetched only by apps that serve API docs.
+        // npm publishes this tarball's integrity as sha512-CkHIRE7ZL+ps2FWOUTX1DXnGMzqa0m1OwklJ
+        // xLcpJpJre2iAdaw90wqfvVj0GxiHYvnMwrP7xJui4QFuq0C8Fw==.
+        .scalar = .{
+            .url = "https://registry.npmjs.org/@scalar/api-reference/-/api-reference-1.88.1.tgz",
+            .hash = "N-V-__8AADZNRgMce7KV4qady0rfT7SCWMChSguw7Vk7xyA7",
+            .lazy = true,
+        },
+    },
+    .paths = .{ "build.zig", "build.zig.zon", "src", "cli", "tests", "examples", "benchmarks", "LICENSE" },
+}

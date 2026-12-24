@@ -1,0 +1,13 @@
+{
+  "login": "Connexion",
+  "username": "Identifiant",
+  "password": "Mot de passe",
+  "missing": "Saisissez votre identifiant et votre mot de passe.",
+  "invalid": "Identifiant ou mot de passe incorrect.",
+  "logout": "Se déconnecter",
+  "notes": "Notes",
+  "new": "Nouvelle note",
+  "save": "Enregistrer",
+  "too_long": "Limitez vos notes à 500 octets.",
+  "empty": "Écrivez quelque chose avant de continuer."
+}

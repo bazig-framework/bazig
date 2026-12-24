@@ -1,0 +1,9 @@
+.zig-cache/
+zig-out/
+zig-pkg/
+node_modules/
+examples/journal/public/
+__pycache__/
+.env
+.env.*
+!.env.example

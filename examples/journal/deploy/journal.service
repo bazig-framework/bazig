@@ -1,0 +1,31 @@
+# /etc/systemd/system/journal.service
+[Unit]
+Description=Bazig Journal
+After=network.target
+
+[Service]
+Type=simple
+User=journal
+Group=journal
+WorkingDirectory=/var/lib/journal
+EnvironmentFile=/etc/journal/journal.env
+ExecStart=/opt/journal/bin/bazig-journal
+Restart=on-failure
+RestartSec=2
+# SIGTERM stops admitting requests and drains in-flight ones for up to 5 seconds.
+KillSignal=SIGTERM
+TimeoutStopSec=15
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ReadWritePaths=/var/lib/journal
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+LockPersonality=true
+MemoryDenyWriteExecute=true
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=multi-user.target

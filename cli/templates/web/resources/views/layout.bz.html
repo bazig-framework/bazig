@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="{{ t.lang() }}" dir="{{ t.dir() }}">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>{{ title }} · Bazig</title>
+<style>
+:root{color-scheme:light dark;--ink:#1d2327;--muted:#5f6b70;--line:#d8dee0;--accent:#b4501b;--paper:#fbfaf7;--error:#b3261e}
+@media(prefers-color-scheme:dark){:root{--ink:#eef0ee;--muted:#a4aeb1;--line:#3a4245;--accent:#ff9d5c;--paper:#15191b;--error:#ff8a80}}
+body{margin:0;background:var(--paper);color:var(--ink);font:1rem/1.6 system-ui,sans-serif}
+main{max-width:40rem;margin:0 auto;padding:3rem 1.25rem}
+header{display:flex;justify-content:space-between;align-items:baseline;gap:1rem}
+h1{font-size:1.75rem;margin:0 0 1.5rem}
+label{display:block;font-weight:600;margin-top:1rem}
+input,textarea{box-sizing:border-box;width:100%;padding:.6rem;border:1px solid var(--line);border-radius:.4rem;background:transparent;color:inherit;font:inherit}
+button{margin-top:1rem;padding:.55rem 1.1rem;border:0;border-radius:.4rem;background:var(--accent);color:#fff;font:inherit;font-weight:600;cursor:pointer}
+header button{margin:0;padding:0;background:none;color:var(--muted)}
+.error{color:var(--error)}
+ul{list-style:none;margin:2rem 0 0;padding:0}
+li{border-top:1px solid var(--line);padding:.9rem 0;white-space:pre-wrap;overflow-wrap:anywhere}
+</style>
+</head>
+<body>
+<main>
+{{ slot }}
+</main>
+</body>
+</html>

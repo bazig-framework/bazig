@@ -1,0 +1,11 @@
+<h1>{{ t.text("journal.home.title") }}</h1>
+@if (has_articles) {
+@for (articles) |item| {@include(summary, item)}
+} else {
+<p>{{ t.text("journal.home.empty") }}</p>
+}
+@if (pager.show) {<nav class="pager">@if (pager.prev_href) |href| {<a href="{{ href }}">{{ t.text("journal.pager.newer") }}</a>}@if (pager.next_href) |href| {<a href="{{ href }}">{{ t.text("journal.pager.older") }}</a>}</nav>}
+@if (has_categories) {
+<h2>{{ t.text("journal.home.categories") }}</h2>
+<p class="meta">@for (categories) |entry| {@if (entry.separator) { · }<a href="{{ entry.href }}">{{ entry.name }}</a>}</p>
+}

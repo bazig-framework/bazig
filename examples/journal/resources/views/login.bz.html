@@ -1,0 +1,10 @@
+<h1>{{ t.text("journal.login.heading") }}</h1>
+@if (failure) |message| {<p class="error" role="alert">{{ message }}</p>}
+<form method="post" action="/login">
+<input type="hidden" name="_csrf" value="{{ csrf }}">
+<label for="username">{{ t.text("journal.login.username") }}</label>
+<input id="username" name="username" autocomplete="username" maxlength="40" required value="{{ username }}">
+<label for="password">{{ t.text("journal.login.password") }}</label>
+<input id="password" name="password" type="password" autocomplete="current-password" required>
+<button>{{ t.text("journal.login.submit") }}</button>
+</form>

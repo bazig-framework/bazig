@@ -1,0 +1,502 @@
+const std = @import("std");
+const t = std.testing;
+const bazig = @import("bazig");
+const storage = @import("bazig_storage");
+
+fn cancel(_: *anyopaque, done: u64) !void {
+    if (done >= 2) return error.Canceled;
+}
+
+fn contract(d: storage.Disk) !void {
+    try t.expect(!try d.exists("files/report"));
+    try d.put("files/report", "original");
+    try d.copy("files/report", "copy");
+    const original = try d.get(t.allocator, "copy", 8);
+    defer t.allocator.free(original);
+    try t.expectEqualStrings("original", original);
+    try t.expectError(error.TooLarge, d.get(t.allocator, "copy", 7));
+    try t.expectEqual(8, (try d.stat("copy")).size);
+    var empty: u8 = 0;
+    var reader = std.Io.Reader.fixed("new bytes");
+    if (d.writeStream("files/report", &reader, .{ .progress = .{ .ptr = &empty, .report = cancel }, .chunk_bytes = 2 })) |_| return error.ExpectedCancellation else |err| if (err != error.Canceled) return err;
+    var big = std.Io.Reader.fixed("too many");
+    try t.expectError(error.TooLarge, d.writeStream("files/report", &big, .{ .max_bytes = 7 }));
+    var buf: [8]u8 = undefined;
+    var w: std.Io.Writer = .fixed(&buf);
+    try t.expectEqual(8, try d.readStream("files/report", &w, .{ .chunk_bytes = 1 }));
+    try t.expectEqualStrings("original", w.buffered());
+    try d.put("files/report", "");
+    const zero = try d.get(t.allocator, "files/report", 0);
+    defer t.allocator.free(zero);
+    try t.expectEqual(0, zero.len);
+    try d.delete("files/report");
+    try t.expect(!try d.exists("files/report"));
+    try d.delete("copy");
+    for ([_][]const u8{ "", "/file", "a/../file", "one//two", "file/", "./x", "foo\\bar", "c:x", "a\x00b", "NUL.txt", "x/COM1", "thing. " }) |key| try t.expectError(error.InvalidKey, d.put(key, "bad"));
+}
+
+test "local disk bounded atomic streaming and cleanup" {
+    var dir = t.tmpDir(.{ .iterate = true });
+    defer dir.cleanup();
+    var local = storage.Local{ .dir = dir.dir, .io = t.io };
+    try contract(local.disk());
+    var sub = try dir.dir.openDir(t.io, "files", .{ .iterate = true });
+    defer sub.close(t.io);
+    var iter = sub.iterate();
+    try t.expect(try iter.next(t.io) == null);
+}
+fn fakeContract(gpa: std.mem.Allocator) !void {
+    var fake = storage.Fake.init(gpa, 32);
+    defer fake.deinit();
+    const d = fake.disk();
+    try contract(d);
+    try d.put("ready", "value");
+    try fake.expectExists("ready");
+    try fake.expectMissing("full");
+    try t.expectError(error.UnexpectedFile, fake.expectMissing("ready"));
+    try t.expectError(error.TooLarge, d.put("full", &@as([33]u8, @splat(0))));
+    try t.expect(!try d.exists("full"));
+    fake.failure = error.Unavailable;
+    try t.expectError(error.Unavailable, d.exists("ready"));
+}
+test "fake disk obeys contract and releases allocations" {
+    try t.checkAllAllocationFailures(t.allocator, fakeContract, .{});
+}
+/// Replaces a file by writing the new one before deleting the old one.
+const Replace = struct {
+    fake: storage.Fake,
+    faulty: storage.Faulty,
+
+    pub fn init(c: *Replace, faults: *bazig.testing.Faults) !void {
+        c.fake = .init(t.allocator, 64);
+        errdefer c.fake.deinit();
+        try c.fake.disk().put("old", "photo");
+        c.faulty = .{ .inner = c.fake.disk(), .faults = faults };
+    }
+    pub fn deinit(c: *Replace) void {
+        c.fake.deinit();
+    }
+    pub fn act(c: *Replace) !void {
+        const d = c.faulty.disk();
+        try d.copy("old", "new");
+        try d.delete("old");
+    }
+    pub fn check(c: *Replace) !void {
+        const d = c.faulty.disk();
+        const old = try d.exists("old");
+        const new = try d.exists("new");
+        if (!old and !new) return error.PhotoLost;
+        if (old and new) return error.TwoCopies;
+    }
+};
+
+test "a sweep fails every storage call and names it" {
+    var buf: [1024]u8 = undefined;
+    var out: std.Io.Writer = .fixed(&buf);
+    try t.expectError(error.SweepFailed, bazig.testing.sweep(Replace, .{ .report = &out }));
+    try t.expectEqualStrings(
+        \\sweep: step 1, busy at storage delete: TwoCopies
+        \\sweep: step 1, dropped at storage delete: TwoCopies
+        \\sweep: step 0, reply_lost at storage copy: TwoCopies
+        \\sweep: step 1, crash at storage delete: TwoCopies
+        \\sweep: 4 of 8 faults broke the case
+        \\
+    , out.buffered());
+}
+
+/// Runs every operation, ignoring its error, so a fault meets each of them.
+const Everything = struct {
+    base: Replace,
+    seen: [4]?anyerror = @splat(null),
+
+    pub fn init(c: *Everything, faults: *bazig.testing.Faults) !void {
+        c.* = .{ .base = undefined };
+        try c.base.init(faults);
+    }
+    pub fn deinit(c: *Everything) void {
+        c.base.deinit();
+    }
+    pub fn act(c: *Everything) !void {
+        const d = c.base.faulty.disk();
+        var buf: [8]u8 = undefined;
+        var w: std.Io.Writer = .fixed(&buf);
+        if (d.stat("old")) |m| try t.expectEqual(5, m.size) else |err| c.seen[0] = err;
+        if (d.readStream("old", &w, .{})) |n| try t.expectEqual(5, n) else |err| c.seen[1] = err;
+        d.put("made", "x") catch |err| {
+            c.seen[2] = err;
+        };
+        d.delete("old") catch |err| {
+            c.seen[3] = err;
+        };
+    }
+    pub fn check(c: *Everything) !void {
+        const faults = c.base.faulty.faults;
+        const plan = faults.plan orelse return;
+        for (c.seen, 0..) |err, step| {
+            const hit = if (plan.fault == .crash) step >= plan.step else step == plan.step;
+            const want: ?anyerror = if (!hit) null else if (plan.fault == .reply_lost) error.Timeout else error.StorageUnavailable;
+            try t.expectEqual(want, err);
+        }
+        const d = c.base.faulty.disk();
+        try t.expectEqual(applied(c.seen[2]), try d.exists("made"));
+        try t.expectEqual(!applied(c.seen[3]), try d.exists("old"));
+    }
+    fn applied(err: ?anyerror) bool {
+        return (err orelse return true) == error.Timeout;
+    }
+};
+
+test "a lost storage reply applies the call, other faults do not, and only a crash lasts" {
+    try bazig.testing.sweep(Everything, .{});
+}
+
+test "a faulty disk without a planned fault obeys the disk contract" {
+    var fake = storage.Fake.init(t.allocator, 32);
+    defer fake.deinit();
+    var faults: bazig.testing.Faults = .{};
+    var faulty: storage.Faulty = .{ .inner = fake.disk(), .faults = &faults };
+    try contract(faulty.disk());
+}
+
+test "whole-file allocator failure leaves file usable" {
+    var dir = t.tmpDir(.{});
+    defer dir.cleanup();
+    var local = storage.Local{ .dir = dir.dir, .io = t.io };
+    const d = local.disk();
+    try d.put("readme", "hello");
+    try t.checkAllAllocationFailures(t.allocator, readBack, .{d});
+}
+fn readBack(gpa: std.mem.Allocator, d: storage.Disk) !void {
+    const text = try d.get(gpa, "readme", 5);
+    defer gpa.free(text);
+    try t.expectEqualStrings("hello", text);
+}
+
+const services = @import("bazig_services");
+
+const config = storage.S3.Config{
+    .endpoint = "https://example.org",
+    .bucket = "assets",
+    .region = "us-east-1",
+    .addressing = .virtual,
+    .access_key = "test",
+    .secret_key = "test-secret",
+};
+
+fn signedUrl(gpa: std.mem.Allocator) !void {
+    var clock = services.FakeClock.init(1704067200000);
+    var client: std.http.Client = .{ .io = t.io, .allocator = gpa };
+    defer client.deinit();
+    const s3 = try storage.S3.init(&client, clock.clock(), config);
+    const url = try s3.signedUrl(gpa, .GET, "a b/+%", 900);
+    defer gpa.free(url);
+    try t.expectEqualStrings("https://assets.example.org/a%20b/%2B%25?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=test%2F20240101%2Fus-east-1%2Fs3%2Faws4_request&X-Amz-Date=20240101T000000Z&X-Amz-Expires=900&X-Amz-SignedHeaders=host&X-Amz-Signature=4814586dd0045a017e3709599a8cb27912a701222bad2a83f385873412797cad", url);
+    try t.expectError(error.InvalidExpiry, s3.signedUrl(gpa, .PUT, "a", 604801));
+    try t.expectError(error.InvalidKey, s3.signedUrl(gpa, .GET, "../a", 900));
+    var bad = config;
+    bad.endpoint = "https://example.org/mount";
+    try t.expectError(error.InvalidEndpoint, storage.S3.init(&client, clock.clock(), bad));
+}
+
+test "S3 SigV4 presigning, bounds and allocation failures" {
+    try t.checkAllAllocationFailures(t.allocator, signedUrl, .{});
+}
+
+const Io = std.Io;
+const Step = struct {
+    method: std.http.Method,
+    path: []const u8,
+    status: std.http.Status = .ok,
+    response: []const u8 = "",
+    body_len: ?usize = null,
+    etag: bool = false,
+    copy: bool = false,
+    /// Close the connection instead of replying.
+    drop: bool = false,
+};
+
+const Fixture = struct {
+    listener: Io.net.Server,
+    done: Io.Event = .unset,
+    client: std.http.Client = .{ .allocator = t.allocator, .io = t.io },
+    clock: services.FakeClock = .init(1704067200000),
+    endpoint: [64]u8 = undefined,
+
+    fn init() !Fixture {
+        const addr = try Io.net.IpAddress.parseIp4("127.0.0.1", 0);
+        return .{ .listener = try addr.listen(t.io, .{}) };
+    }
+
+    fn deinit(f: *Fixture) void {
+        f.client.deinit();
+        f.listener.deinit(t.io);
+    }
+
+    fn driver(f: *Fixture) !storage.S3 {
+        var c = config;
+        c.endpoint = try std.fmt.bufPrint(&f.endpoint, "http://127.0.0.1:{d}", .{f.listener.socket.address.getPort()});
+        c.addressing = .path;
+        c.timeout_ms = 2000;
+        return storage.S3.init(&f.client, f.clock.clock(), c);
+    }
+
+    fn run(f: *Fixture, steps: []const Step) anyerror!void {
+        for (steps) |step| {
+            const stream = try f.listener.accept(t.io);
+            defer stream.close(t.io);
+            var rb: [8192]u8 = undefined;
+            var wb: [4096]u8 = undefined;
+            var in = stream.reader(t.io, &rb);
+            var out = stream.writer(t.io, &wb);
+            var srv = std.http.Server.init(&in.interface, &out.interface);
+            var req = try srv.receiveHead();
+            try t.expectEqual(step.method, req.head.method);
+            try t.expectEqualStrings(step.path, req.head.target);
+            var headers = req.iterateHeaders();
+            var auth = false;
+            var copy = false;
+            while (headers.next()) |h| {
+                if (std.ascii.eqlIgnoreCase(h.name, "authorization")) auth = std.mem.startsWith(u8, h.value, "AWS4-HMAC-SHA256 Credential=test/20240101/us-east-1/s3/aws4_request, SignedHeaders=host;x-amz-content-sha256;");
+                if (std.ascii.eqlIgnoreCase(h.name, "x-amz-copy-source")) copy = std.mem.eql(u8, h.value, "/assets/a%20b");
+            }
+            try t.expect(auth);
+            try t.expectEqual(step.copy, copy);
+            if (req.head.method.requestHasBody()) {
+                const n = try req.readerExpectNone(&.{}).discardRemaining();
+                if (step.body_len) |size| try t.expectEqual(size, n);
+            }
+            if (step.drop) continue;
+            if (step.status == .no_content and std.mem.eql(u8, step.path, "/assets/a%20b")) {
+                try out.interface.writeAll("HTTP/1.1 204 No Content\r\n\r\n");
+                try out.interface.flush();
+                try f.done.wait(t.io);
+                continue;
+            }
+            try req.respond(step.response, .{ .status = step.status, .keep_alive = false, .extra_headers = if (step.etag) &.{.{ .name = "ETag", .value = "\"one\"" }} else &.{} });
+        }
+    }
+};
+
+test "S3 signed HTTP operations, transient retry and embedded copy failure" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    var s3 = try f.driver();
+    const d = s3.disk();
+    const steps = [_]Step{
+        .{ .method = .GET, .path = "/assets/partial", .status = .partial_content, .response = "a" },
+        .{ .method = .HEAD, .path = "/assets/missing", .status = .not_found },
+        .{ .method = .PUT, .path = "/assets/a%20b", .body_len = 3 },
+        .{ .method = .GET, .path = "/assets/a%20b", .status = .service_unavailable },
+        .{ .method = .GET, .path = "/assets/a%20b", .response = "abc" },
+        .{ .method = .HEAD, .path = "/assets/a%20b", .response = "abc" },
+        .{ .method = .PUT, .path = "/assets/copy", .copy = true, .response = "<CopyObjectResult><ETag>one</ETag></CopyObjectResult>" },
+        .{ .method = .PUT, .path = "/assets/copy", .copy = true, .response = "<Error><Code>Oops</Code></Error>" },
+        .{ .method = .DELETE, .path = "/assets/a%20b", .status = .no_content },
+    };
+    var server = try t.io.concurrent(Fixture.run, .{ &f, &steps });
+    defer _ = server.cancel(t.io) catch {};
+    if (d.get(t.allocator, "partial", 3)) |bytes| {
+        defer t.allocator.free(bytes);
+        return error.UnexpectedPartial;
+    } else |err| try t.expectEqual(error.S3Rejected, err);
+    try t.expect(!try d.exists("missing"));
+    try d.put("a b", "abc");
+    const body = try d.get(t.allocator, "a b", 3);
+    defer t.allocator.free(body);
+    try t.expectEqualStrings("abc", body);
+    try t.expectEqual(3, (try d.stat("a b")).size);
+    try d.copy("a b", "copy");
+    try t.expectError(error.S3Rejected, d.copy("a b", "copy"));
+    try d.delete("a b");
+    f.done.set(t.io);
+    try server.await(t.io);
+}
+
+test "S3 multipart, abort on cancellation and HTTP 200 completion error" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    var s3 = try f.driver();
+    const d = s3.disk();
+    const part = 5 * 1024 * 1024;
+    const bytes = try t.allocator.alloc(u8, part + 4);
+    defer t.allocator.free(bytes);
+    @memset(bytes, 'a');
+    const start = Step{ .method = .POST, .path = "/assets/big?uploads=", .response = "<InitiateMultipartUploadResult><UploadId>1/a+=</UploadId></InitiateMultipartUploadResult>" };
+    const first = Step{ .method = .PUT, .path = "/assets/big?partNumber=1&uploadId=1%2Fa%2B%3D", .body_len = part, .etag = true };
+    const last = Step{ .method = .PUT, .path = "/assets/big?partNumber=2&uploadId=1%2Fa%2B%3D", .body_len = 4, .etag = true };
+    const path = "/assets/big?uploadId=1%2Fa%2B%3D";
+    const abort = Step{ .method = .DELETE, .path = path, .status = .no_content };
+    const steps = [_]Step{
+        start, first, last,                                                                                 .{ .method = .POST, .path = path, .response = "<CompleteMultipartUploadResult><ETag>done</ETag></CompleteMultipartUploadResult>" },
+        start, first, abort,                                                                                start,
+        first, last,  .{ .method = .POST, .path = path, .response = "  <Error><Code>Oops</Code></Error>" }, abort,
+    };
+    var server = try t.io.concurrent(Fixture.run, .{ &f, &steps });
+    defer _ = server.cancel(t.io) catch {};
+    try d.put("big", bytes);
+    const Progress = struct {
+        fn report(_: *anyopaque, n: u64) !void {
+            if (n > part + 1) return error.Canceled;
+        }
+    };
+    var r = Io.Reader.fixed(bytes);
+    try t.expectError(error.Canceled, d.writeStream("big", &r, .{ .progress = .{ .ptr = &f, .report = Progress.report } }));
+    try t.expectError(error.S3Rejected, d.put("big", bytes));
+    try server.await(t.io);
+}
+
+test "S3 bounded page and opaque continuation" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    const s3 = try f.driver();
+    const steps = [_]Step{
+        .{ .method = .GET, .path = "/assets?list-type=2&max-keys=1&prefix=a%2F", .response = "<ListBucketResult><IsTruncated>true</IsTruncated><Contents><Key>a/1&amp;2</Key><Size>14</Size></Contents><NextContinuationToken>+/=&amp;</NextContinuationToken></ListBucketResult>" },
+        .{ .method = .GET, .path = "/assets?continuation-token=%2B%2F%3D%26&list-type=2&max-keys=1&prefix=a%2F", .response = "<ListBucketResult><IsTruncated>false</IsTruncated></ListBucketResult>" },
+        .{ .method = .GET, .path = "/assets?list-type=2&max-keys=1&prefix=", .response = "<ListBucketResult><IsTruncated>true</IsTruncated></ListBucketResult>" },
+    };
+    var server = try t.io.concurrent(Fixture.run, .{ &f, &steps });
+    defer _ = server.cancel(t.io) catch {};
+    var page = try s3.list(t.allocator, "a/", null, 1);
+    defer page.deinit();
+    try t.expectEqualStrings("a/1&2", page.items[0].key);
+    try t.expectEqual(14, page.items[0].size);
+    try t.expectEqualStrings("+/=&", page.next.?);
+    var end = try s3.list(t.allocator, "a/", page.next, 1);
+    defer end.deinit();
+    try t.expect(end.next == null and end.items.len == 0);
+    try t.expectError(error.InvalidResponse, s3.list(t.allocator, "", null, 1));
+    try server.await(t.io);
+}
+
+test "S3 timeout returns even if the peer never responds" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    var s3 = try f.driver();
+    s3.cfg.timeout_ms = 40;
+    try t.expectError(error.Timeout, s3.disk().stat("blocked"));
+}
+
+test "disposable MinIO disk contract, multipart, pagination and presigned GET" {
+    var env = try t.environ.createMap(t.allocator);
+    defer env.deinit();
+    const port = env.get("BAZIG_TEST_MINIO_PORT") orelse return error.SkipZigTest;
+    const endpoint = try std.fmt.allocPrint(t.allocator, "http://127.0.0.1:{d}", .{try std.fmt.parseInt(u16, port, 10)});
+    defer t.allocator.free(endpoint);
+    var http: std.http.Client = .{ .allocator = t.allocator, .io = t.io };
+    defer http.deinit();
+    var s3 = try storage.S3.init(&http, services.Clock.system(t.io), .{
+        .endpoint = endpoint,
+        .bucket = "bazig-test-storage",
+        .timeout_ms = 5000,
+        .region = "us-east-1",
+        .access_key = env.get("BAZIG_TEST_MINIO_USER") orelse return error.MissingConfig,
+        .secret_key = env.get("BAZIG_TEST_MINIO_PASSWORD") orelse return error.MissingConfig,
+    });
+    const d = s3.disk();
+    try contract(d);
+    const data = try t.allocator.alloc(u8, 5 * 1024 * 1024 + 123);
+    defer t.allocator.free(data);
+    @memset(data, 17);
+    const key = "images/a b+%.jpg";
+    try d.put(key, data);
+    defer d.delete(key) catch {};
+    const fetched = try d.get(t.allocator, key, data.len);
+    defer t.allocator.free(fetched);
+    try t.expectEqualSlices(u8, data, fetched);
+    try d.put("images/x", "hello");
+    defer d.delete("images/x") catch {};
+    var page = try s3.list(t.allocator, "images/", null, 1);
+    defer page.deinit();
+    try t.expectEqualStrings(key, page.items[0].key);
+    try t.expect(page.next != null);
+    var end = try s3.list(t.allocator, "images/", page.next, 1);
+    defer end.deinit();
+    try t.expectEqualStrings("images/x", end.items[0].key);
+    const url = try s3.signedUrl(t.allocator, .GET, "images/x", 60);
+    defer t.allocator.free(url);
+    var buf: [5]u8 = undefined;
+    var out = Io.Writer.fixed(&buf);
+    const res = try http.fetch(.{ .location = .{ .url = url }, .response_writer = &out, .redirect_behavior = .unhandled });
+    try t.expectEqual(.ok, res.status);
+    try t.expectEqualStrings("hello", out.buffered());
+}
+
+/// Leaves two connections in the client's pool, then closes them as an idle server does.
+fn closeIdle(f: *Fixture) anyerror!void {
+    var streams: [2]Io.net.Stream = undefined;
+    var accepted: usize = 0;
+    defer for (streams[0..accepted]) |stream| stream.close(t.io);
+    var rb: [2][8192]u8 = undefined;
+    var wb: [2][1024]u8 = undefined;
+    var in: [2]Io.net.Stream.Reader = undefined;
+    var out: [2]Io.net.Stream.Writer = undefined;
+    var srv: [2]std.http.Server = undefined;
+    var req: [2]std.http.Server.Request = undefined;
+    for (0..2) |i| {
+        streams[i] = try f.listener.accept(t.io);
+        accepted += 1;
+        in[i] = streams[i].reader(t.io, &rb[i]);
+        out[i] = streams[i].writer(t.io, &wb[i]);
+        srv[i] = .init(&in[i].interface, &out[i].interface);
+        req[i] = try srv[i].receiveHead();
+    }
+    for (0..2) |i| try req[i].respond("", .{});
+    try f.done.wait(t.io);
+}
+
+const upload_path = "/assets/big?uploadId=1";
+const upload_steps = [_]Step{
+    .{ .method = .POST, .path = "/assets/big?uploads=", .response = "<InitiateMultipartUploadResult><UploadId>1</UploadId></InitiateMultipartUploadResult>" },
+    .{ .method = .PUT, .path = "/assets/big?partNumber=1&uploadId=1", .etag = true },
+    .{ .method = .PUT, .path = "/assets/big?partNumber=2&uploadId=1", .etag = true },
+};
+
+test "S3 reconnects after the server closed its idle connections" {
+    const large = try t.allocator.alloc(u8, 5 * 1024 * 1024 + 1);
+    defer t.allocator.free(large);
+    @memset(large, 'a');
+    const single = [_]Step{.{ .method = .PUT, .path = "/assets/big", .body_len = 3 }};
+    const complete = [_]Step{.{ .method = .POST, .path = upload_path, .response = "<CompleteMultipartUploadResult></CompleteMultipartUploadResult>" }};
+    for ([_][]const u8{ "abc", large }, [_][]const Step{ &single, &(upload_steps ++ complete) }) |bytes, steps| {
+        var f = try Fixture.init();
+        defer f.deinit();
+        var s3 = try f.driver();
+        s3.cfg.retries = 1;
+        const d = s3.disk();
+        {
+            var idle = try t.io.concurrent(closeIdle, .{&f});
+            defer _ = idle.cancel(t.io) catch {};
+            var other = try t.io.concurrent(storage.Disk.exists, .{ d, "a" });
+            defer _ = other.cancel(t.io) catch {};
+            try t.expect(try d.exists("b"));
+            try t.expect(try other.await(t.io));
+            try t.expectError(error.Canceled, idle.cancel(t.io));
+        }
+        try t.expectEqual(2, f.client.connection_pool.free_len);
+        var server = try t.io.concurrent(Fixture.run, .{ &f, steps });
+        defer _ = server.cancel(t.io) catch {};
+        try d.put("big", bytes);
+        try server.await(t.io);
+    }
+}
+
+test "S3 retries a lost reply but never repeats the completion of an upload" {
+    const large = try t.allocator.alloc(u8, 5 * 1024 * 1024 + 1);
+    defer t.allocator.free(large);
+    @memset(large, 'a');
+    var f = try Fixture.init();
+    defer f.deinit();
+    var s3 = try f.driver();
+    const steps = [_]Step{
+        .{ .method = .PUT, .path = "/assets/small", .drop = true },
+        .{ .method = .PUT, .path = "/assets/small", .body_len = 3 },
+    } ++ upload_steps ++ [_]Step{
+        .{ .method = .POST, .path = upload_path, .drop = true },
+        .{ .method = .DELETE, .path = upload_path, .status = .no_content },
+    };
+    var server = try t.io.concurrent(Fixture.run, .{ &f, &steps });
+    defer _ = server.cancel(t.io) catch {};
+    try s3.disk().put("small", "abc");
+    try t.expectError(error.HttpConnectionClosing, s3.disk().put("big", large));
+    try server.await(t.io);
+}

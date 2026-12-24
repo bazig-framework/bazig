@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="{{ t.lang() }}" dir="{{ t.dir() }}">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>{{ title }} · Bazig Journal</title>
+<link rel="stylesheet" href="{{ stylesheet }}">
+{{ editor_tags }}
+</head>
+<body>
+@if (editor) {
+<header class="site editor"><a class="brand" href="/admin">{{ t.text("journal.editor_brand") }}</a>
+<nav><a href="/admin">{{ t.text("journal.nav.articles") }}</a> <a href="/admin/categories">{{ t.text("journal.nav.categories") }}</a> <a href="/admin/media">{{ t.text("journal.nav.images") }}</a> <a href="/">{{ t.text("journal.nav.site") }}</a></nav></header>
+} else {
+<header class="site"><a class="brand" href="/">{{ t.text("journal.brand") }}</a>
+<form action="/search" role="search"><input name="q" type="search" placeholder="{{ t.text("journal.search.placeholder") }}" aria-label="{{ t.text("journal.search.label") }}"></form></header>
+}
+<main>
+{{ slot }}
+</main>
+<footer>{{ t.text("journal.footer") }}</footer>
+</body>
+</html>

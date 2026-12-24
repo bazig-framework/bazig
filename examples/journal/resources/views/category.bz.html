@@ -1,0 +1,7 @@
+<h1>{{ name }}</h1>
+@if (has_articles) {
+@for (articles) |item| {@include(summary, item)}
+} else {
+<p>{{ t.text("journal.category.empty") }}</p>
+}
+@if (pager.show) {<nav class="pager">@if (pager.prev_href) |href| {<a href="{{ href }}">{{ t.text("journal.pager.newer") }}</a>}@if (pager.next_href) |href| {<a href="{{ href }}">{{ t.text("journal.pager.older") }}</a>}</nav>}

@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="{{ t.lang() }}" dir="{{ t.dir() }}">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{{ t.text("notes.title") }}</title>
+</head>
+<body>
+<main>
+  <h1>{{ t.text("notes.title") }}</h1>
+  @if (private) {<a href="/">{{ t.text("notes.account") }}</a>}
+  @if (invalid) {<p role="alert">{{ t.text("notes.invalid") }}</p>}
+  <form method="post" action="/notes">
+    <input type="hidden" name="_csrf" value="{{ csrf }}">
+    <label>{{ t.text("notes.new") }} <textarea name="body" required maxlength="500"></textarea></label>
+    <button>{{ t.text("notes.add") }}</button>
+  </form>
+  <ul>
+    @for (notes) |note| {
+      <li>
+        <form method="post" action="/notes/update">
+          <input type="hidden" name="id" value="{{ note.id }}">
+          <input type="hidden" name="_csrf" value="{{ csrf }}">
+          <label>{{ t.text("notes.edit") }} <textarea name="body" required maxlength="500">{{ note.body }}</textarea></label>
+          <button>{{ t.text("notes.save") }}</button>
+          <button formaction="/notes/delete" formnovalidate>{{ t.text("notes.delete") }}</button>
+        </form>
+      </li>
+    }
+  </ul>
+</main>
+</body>
+</html>

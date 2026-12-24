@@ -1,0 +1,27 @@
+{
+  "app.home": "Home",
+  "app.dashboard": "Dashboard",
+  "app.settings": "Settings",
+  "app.language": "Language",
+  "app.skip": "Skip to content",
+  "action.save": "Save",
+  "action.cancel": "Cancel",
+  "action.delete": "Delete",
+  "action.edit": "Edit",
+  "action.create": "Create",
+  "action.back": "Back",
+  "action.search": "Search",
+  "status.saved": "Changes saved.",
+  "status.deleted": "Deleted.",
+  "status.error": "Something went wrong. Please try again.",
+  "status.not_found": "Page not found.",
+  "status.forbidden": "You are not allowed to do that.",
+  "pagination.previous": "Previous",
+  "pagination.next": "Next",
+  "pagination.page": "Page {page} of {pages}",
+  "results": {
+    "=0": "No results",
+    "one": "{count} result",
+    "other": "{count} results"
+  }
+}

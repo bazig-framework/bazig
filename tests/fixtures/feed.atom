@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom" xml:lang="fr">
+  <id>https://example.org/feed.xml</id>
+  <title>Example &amp; Co</title>
+  <updated>2023-11-14T22:13:20Z</updated>
+  <link rel="self" href="https://example.org/feed.xml"/>
+  <link rel="alternate" href="https://example.org/"/>
+  <author><name>Example</name></author>
+  <entry>
+    <id>https://example.org/articles/1</id>
+    <title>Un &lt;article&gt; &amp; &quot;plus&quot;</title>
+    <link rel="alternate" href="https://example.org/articles/1?x=1&amp;y=2"/>
+    <published>2023-11-02T15:46:40Z</published>
+    <updated>2023-11-03T08:26:40Z</updated>
+    <summary type="text">Résumé &apos;ok&apos;</summary>
+  </entry>
+  <entry>
+    <id>https://example.org/articles/2</id>
+    <title>Second</title>
+    <link rel="alternate" href="https://example.org/articles/2"/>
+    <updated>2023-11-14T22:13:20Z</updated>
+  </entry>
+</feed>

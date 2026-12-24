@@ -1,0 +1,12 @@
+{
+  "error.unauthorized": "Sign in to continue.",
+  "error.forbidden": "You are not allowed to change this project.",
+  "error.stale": "Reload the form and try again.",
+  "error.verify": "Verify your email first.",
+  "error.not_found": "Project not found.",
+  "account.invalid_login": "Invalid email or passphrase.",
+  "account.invalid_register": "Check the username, email and passphrase.",
+  "account.invalid_verify": "Check the verification code.",
+  "account.verified_notice": "Email verified. You can sign in now.",
+  "account.verify_sent": "Check the verification code sent to your address."
+}

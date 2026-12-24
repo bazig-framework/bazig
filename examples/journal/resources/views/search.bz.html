@@ -1,0 +1,14 @@
+<h1>{{ t.text("journal.search.title") }}</h1>
+<form action="/search" role="search"><input name="q" type="search" value="{{ query }}" aria-label="{{ t.text("journal.search.terms") }}"><button>{{ t.text("journal.search.submit") }}</button></form>
+@if (searched) {
+@if (has_hits) {
+@for (hits) |item| {@include(hit, item)}
+} else {
+<p>{{ t.text("journal.search.none") }}</p>
+}
+@if (pager.show) {<nav class="pager">@if (pager.prev_href) |href| {<a href="{{ href }}">{{ t.text("journal.pager.newer") }}</a>}@if (pager.next_href) |href| {<a href="{{ href }}">{{ t.text("journal.pager.older") }}</a>}</nav>}
+} else {
+@if (show_hint) {
+<p>{{ t.text("journal.search.hint") }}</p>
+}
+}

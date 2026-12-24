@@ -1,0 +1,31 @@
+<h1>{{ t.text("identity.account") }}</h1>
+@if (verified) {
+  <p>{{ t.text("identity.scope") }}</p>
+  <form method="post" action="/tokens">
+    <input type="hidden" name="_csrf" value="{{ csrf }}">
+    <button>{{ t.text("identity.create") }}</button>
+  </form>
+  @for (tokens) |id| {
+    <form class="row" method="post" action="/tokens/revoke">
+      <input type="hidden" name="_csrf" value="{{ csrf }}">
+      {{ t.arg("identity.token", "id", id) }}
+      <button name="id" value="{{ id }}">{{ t.text("identity.revoke") }}</button>
+    </form>
+  }
+  @if (has_tokens) {
+    <form method="post" action="/tokens/revoke-all">
+      <input type="hidden" name="_csrf" value="{{ csrf }}">
+      <button>{{ t.text("identity.revoke_all") }}</button>
+    </form>
+  }
+} else {
+  <p><a href="/verify">{{ t.text("identity.verify_link") }}</a></p>
+  <form method="post" action="/resend">
+    <input type="hidden" name="_csrf" value="{{ csrf }}">
+    <button>{{ t.text("identity.resend") }}</button>
+  </form>
+}
+<form method="post" action="/logout">
+  <input type="hidden" name="_csrf" value="{{ csrf }}">
+  <button class="link">{{ t.text("auth.logout") }}</button>
+</form>

@@ -1,0 +1,8 @@
+{
+  "hello": "Hello, {name}!",
+  "title": "Terms & conditions",
+  "items": { "=0": "No items", "one": "{count} item", "other": "{count} items" },
+  "braces": "Use {{name}} literally",
+  "total": "Total: {amount}",
+  "only_en": "English only"
+}

@@ -1,0 +1,12 @@
+# Caddy obtains and renews the TLS certificate automatically and speaks HTTP/2, which
+# server-sent events need: browsers open at most six HTTP/1.1 connections per origin.
+@NAME@.example.org {
+	encode zstd gzip
+	request_body {
+		max_size 6MB
+	}
+	reverse_proxy 127.0.0.1:8000 {
+		# Stream server-sent events as they are written.
+		flush_interval -1
+	}
+}

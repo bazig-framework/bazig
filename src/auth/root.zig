@@ -1,0 +1,399 @@
+//! Returned credentials own their bytes.
+const std = @import("std");
+const b = @import("bazig");
+const db = @import("bazig_db");
+const notify = @import("notify.zig");
+pub const schema = @import("schema.zig").schema;
+pub const rbac = @import("rbac.zig");
+pub const Notifier = notify.Notifier;
+pub const Purpose = notify.Purpose;
+pub const Message = notify.Message;
+pub const FakeNotifier = notify.FakeNotifier;
+pub const LogNotifier = notify.LogNotifier;
+pub const RateLimiter = @import("limiter.zig").RateLimiter;
+const argon = std.crypto.pwhash.argon2;
+const dummy_hash = "$argon2id$v=19$m=19456,t=2,p=1$kn3Ll7ONG2TSDPwumCyC/FSWeJYDaJnTYVjcx6d98vM$0ncZl20qxU46qiff+NKzshvjQTh7jpadYLks0PMtd4k";
+const Code = [64]u8;
+const Str = []const u8;
+pub const lifetime = 7200;
+pub const persistent = 30 * 86400;
+
+fn random(io: std.Io) !Code {
+    var bytes: [32]u8 = undefined;
+    try io.randomSecure(&bytes);
+    return std.fmt.bytesToHex(bytes, .lower);
+}
+fn digest(value: Str) Code {
+    var bytes: [32]u8 = undefined;
+    std.crypto.hash.sha2.Sha256.hash(value, &bytes, .{});
+    return std.fmt.bytesToHex(bytes, .lower);
+}
+fn equal(code: Code, input: Str) bool {
+    return input.len == 64 and std.crypto.timing_safe.eql(Code, code, input[0..64].*);
+}
+
+fn pg(comptime template: Str) Str {
+    comptime {
+        var rest = template;
+        var result: Str = "";
+        var n: usize = 1;
+        while (std.mem.findScalar(u8, rest, '?')) |i| {
+            result = result ++ rest[0..i] ++ std.fmt.comptimePrint("${d}", .{n});
+            rest = rest[i + 1 ..];
+            n += 1;
+        }
+        return result ++ rest;
+    }
+}
+
+pub const Session = struct {
+    key: Code,
+    csrf: Code,
+    user_id: ?i64,
+    remember: bool,
+    pub fn matches(self: Session, value: Str) bool {
+        return equal(self.csrf, value);
+    }
+};
+pub const Issued = struct { token: Code, session: Session };
+pub const Credential = struct {
+    id: i64,
+    bytes: [90]u8 = undefined,
+    len: usize,
+    pub fn value(self: *const Credential) Str {
+        return self.bytes[0..self.len];
+    }
+};
+pub const Access = struct {
+    id: i64,
+    user_id: i64,
+    scopes: [512]u8 = undefined,
+    len: ?usize = null,
+    pub fn can(self: *const Access, scope: Str) bool {
+        var it = std.mem.tokenizeScalar(u8, self.scopes[0 .. self.len orelse return true], ' ');
+        while (it.next()) |name| if (std.mem.eql(u8, name, scope)) return true;
+        return false;
+    }
+};
+
+fn normalize(email: Str, buf: *[254]u8) !Str {
+    if (email.len > buf.len) return error.InvalidEmail;
+    const at = std.mem.findScalar(u8, email, '@') orelse return error.InvalidEmail;
+    if (at == 0 or at + 1 == email.len or std.mem.lastIndexOfScalar(u8, email, '@').? != at) return error.InvalidEmail;
+    for (email) |c| if (!std.ascii.isAlphanumeric(c) and std.mem.findScalar(u8, "@.+_-", c) == null) return error.InvalidEmail;
+    return std.ascii.lowerString(buf, email);
+}
+
+/// One exclusively borrowed connection per operation. gpa backs the Argon2id workspace.
+pub const Store = struct {
+    conn: db.Conn,
+    io: std.Io,
+    gpa: std.mem.Allocator,
+    notifier: Notifier,
+    recovery_floor: std.Io.Duration = .fromSeconds(2),
+
+    fn sql(self: Store, comptime template: Str) Str {
+        return if (self.conn.dialect == .postgres) comptime pg(template) else template;
+    }
+    fn exec(self: Store, comptime template: Str, args: []const db.Value) !void {
+        try self.conn.exec(self.sql(template), args);
+    }
+    fn query(self: Store, comptime template: Str, args: []const db.Value) !db.Rows {
+        return self.conn.query(self.sql(template), args);
+    }
+    fn hash(self: Store, password: Str, buf: *[256]u8) !Str {
+        if (password.len < 12 or password.len > 256) return error.InvalidPassword;
+        return argon.strHash(password, .{ .allocator = self.gpa, .params = .owasp_2id }, buf, self.io);
+    }
+
+    pub fn register(self: Store, name: Str, email: Str, password: Str, now: i64) !i64 {
+        if (name.len < 3 or name.len > 40) return error.InvalidName;
+        for (name) |c| if (!std.ascii.isAlphanumeric(c) and c != '_' and c != '-') return error.InvalidName;
+        var buf: [254]u8 = undefined;
+        const address = try normalize(email, &buf);
+        var encoded: [256]u8 = undefined;
+        const hashed = try self.hash(password, &encoded);
+        var username: [40]u8 = undefined;
+        const User = struct {
+            id: i64 = 0,
+            username: Str,
+            email: Str,
+            password_hash: Str,
+            pub const table = "users";
+        };
+        var tx = try self.conn.begin();
+        defer tx.deinit();
+        const uid = try db.insert(User, self.conn, .{ .username = std.ascii.lowerString(&username, name), .email = address, .password_hash = hashed });
+        const msg = try self.prepare(uid, address, .verify_email, now);
+        try tx.commit();
+        try self.notifier.send(msg);
+        return uid;
+    }
+    pub fn authenticate(self: Store, email: Str, password: Str) !i64 {
+        if (password.len > 256) return error.InvalidCredentials;
+        var buf: [254]u8 = undefined;
+        const addr = normalize(email, &buf) catch "";
+        var rows = try self.query("SELECT id,password_hash FROM users WHERE email=?", &.{.{ .text = addr }});
+        defer rows.deinit();
+        const found = try rows.next();
+        argon.strVerify(if (found) try rows.text(1) else dummy_hash, password, .{ .allocator = self.gpa }, self.io) catch |err| switch (err) {
+            error.PasswordVerificationFailed => return error.InvalidCredentials,
+            else => return err,
+        };
+        if (!found) return error.InvalidCredentials;
+        return rows.int(0);
+    }
+    pub fn isEmailVerified(self: Store, uid: i64) !bool {
+        var rows = try self.query("SELECT id FROM users WHERE id=? AND email_verified_at IS NOT NULL", &.{.{ .int = uid }});
+        defer rows.deinit();
+        return rows.next();
+    }
+    fn prepare(self: Store, uid: i64, address: Str, purpose: notify.Purpose, now: i64) !Message {
+        var msg = Message{ .purpose = purpose, .token = try random(self.io), .len = address.len };
+        @memcpy(msg.address[0..address.len], address);
+        const kind = db.Value{ .text = @tagName(purpose) };
+        try self.exec("DELETE FROM auth_tokens WHERE user_id=? AND purpose=?", &.{ .{ .int = uid }, kind });
+        const ttl: i64 = if (purpose == .verify_email) 86400 else 3600;
+        try self.exec("INSERT INTO auth_tokens(user_id,purpose,digest,expires_at) VALUES(?,?,?,?)", &.{ .{ .int = uid }, kind, .{ .text = &digest(&msg.token) }, .{ .int = now + ttl } });
+        return msg;
+    }
+    pub fn resendVerification(self: Store, uid: i64, now: i64) !void {
+        var buf: [254]u8 = undefined;
+        var tx = try self.conn.begin();
+        defer tx.deinit();
+        const address = blk: {
+            var rows = try self.query("SELECT email FROM users WHERE id=? AND email_verified_at IS NULL", &.{.{ .int = uid }});
+            defer rows.deinit();
+            if (!try rows.next()) return;
+            break :blk try normalize(try rows.text(0), &buf);
+        };
+        const msg = try self.prepare(uid, address, .verify_email, now);
+        try tx.commit();
+        try self.notifier.send(msg);
+    }
+    pub fn requestPasswordReset(self: Store, email: Str, now: i64) !void {
+        const start = std.Io.Timestamp.now(self.io, .awake);
+        const result = self.recover(email, now);
+        // Windows sleeps can wake before the .awake deadline; loop so the floor always holds.
+        while (true) {
+            const left = self.recovery_floor.nanoseconds - start.untilNow(self.io, .awake).nanoseconds;
+            if (left <= 0) break;
+            try self.io.sleep(.fromNanoseconds(left), .awake);
+        }
+        return result;
+    }
+    fn recover(self: Store, email: Str, now: i64) !void {
+        var buf: [254]u8 = undefined;
+        const address = normalize(email, &buf) catch return;
+        const uid = blk: {
+            var rows = try self.query("SELECT id FROM users WHERE email=?", &.{.{ .text = address }});
+            defer rows.deinit();
+            if (!try rows.next()) return;
+            break :blk try rows.int(0);
+        };
+        var tx = try self.conn.begin();
+        defer tx.deinit();
+        const msg = try self.prepare(uid, address, .reset_password, now);
+        try tx.commit();
+        try self.notifier.send(msg);
+    }
+    fn consume(self: Store, code: Str, purpose: notify.Purpose, now: i64) !i64 {
+        if (code.len != 64) return error.InvalidToken;
+        const key = digest(code);
+        const args = [_]db.Value{ .{ .text = &key }, .{ .text = @tagName(purpose) }, .{ .int = now } };
+        const predicate = " WHERE digest=? AND purpose=? AND expires_at>?";
+        const uid = blk: {
+            var rows = try self.query("SELECT user_id FROM auth_tokens" ++ predicate, &args);
+            defer rows.deinit();
+            if (!try rows.next()) return error.InvalidToken;
+            break :blk try rows.int(0);
+        };
+        try self.exec("DELETE FROM auth_tokens" ++ predicate, &args);
+        if (self.conn.changes() != 1) return error.InvalidToken;
+        return uid;
+    }
+    pub fn verifyEmail(self: Store, code: Str, now: i64) !void {
+        var tx = try self.conn.begin();
+        defer tx.deinit();
+        const uid = try self.consume(code, .verify_email, now);
+        try self.exec("UPDATE users SET email_verified_at=? WHERE id=?", &.{ .{ .int = now }, .{ .int = uid } });
+        try tx.commit();
+    }
+    pub fn resetPassword(self: Store, code: Str, password: Str, now: i64) !void {
+        var tx = try self.conn.begin();
+        defer tx.deinit();
+        const uid = try self.consume(code, .reset_password, now);
+        var buf: [256]u8 = undefined;
+        try self.exec("UPDATE users SET password_hash=? WHERE id=?", &.{ .{ .text = try self.hash(password, &buf) }, .{ .int = uid } });
+        try self.revokeSessions(uid);
+        try self.revokeTokens(uid);
+        try tx.commit();
+    }
+
+    pub fn issue(self: Store, previous: ?Session, uid: ?i64, remember: bool, now: i64) !Issued {
+        if (remember and uid == null) return error.InvalidSession;
+        const token = try random(self.io);
+        const session = Session{ .key = digest(&token), .csrf = try random(self.io), .user_id = uid, .remember = remember };
+        var tx = try self.conn.begin();
+        defer tx.deinit();
+        try self.exec("DELETE FROM sessions WHERE expires_at<=?", &.{.{ .int = now }});
+        if (previous) |old| {
+            try self.revoke(old);
+            if (self.conn.changes() != 1) return error.ExpiredSession;
+        }
+        const ttl: i64 = if (remember) persistent else lifetime;
+        try self.exec("INSERT INTO sessions(digest,csrf,user_id,remember,expires_at) VALUES(?,?,?,?,?)", &.{ .{ .text = &session.key }, .{ .text = &session.csrf }, if (uid) |id| .{ .int = id } else .null, .{ .int = @intFromBool(remember) }, .{ .int = now + ttl } });
+        try tx.commit();
+        return .{ .token = token, .session = session };
+    }
+
+    pub fn find(self: Store, token: Str, now: i64) !?Session {
+        if (token.len != 64) return null;
+        const key = digest(token);
+        var rows = try self.query("SELECT user_id,csrf,remember FROM sessions WHERE digest=? AND expires_at>?", &.{ .{ .text = &key }, .{ .int = now } });
+        defer rows.deinit();
+        if (!try rows.next()) return null;
+        const csrf = try rows.text(1);
+        if (csrf.len != 64) return error.InvalidSession;
+        return .{ .key = key, .csrf = csrf[0..64].*, .user_id = if (try rows.isNull(0)) null else try rows.int(0), .remember = try rows.int(2) != 0 };
+    }
+    pub fn renew(self: Store, session: Session, now: i64) !void {
+        if (!session.remember) return;
+        try self.exec("UPDATE sessions SET expires_at=? WHERE digest=? AND expires_at>? AND expires_at<?", &.{ .{ .int = now + persistent }, .{ .text = &session.key }, .{ .int = now }, .{ .int = now + persistent } });
+    }
+    pub fn revoke(self: Store, session: Session) !void {
+        try self.exec("DELETE FROM sessions WHERE digest=?", &.{.{ .text = &session.key }});
+    }
+    pub fn revokeSessions(self: Store, uid: i64) !void {
+        try self.exec("DELETE FROM sessions WHERE user_id=?", &.{.{ .int = uid }});
+    }
+
+    pub fn createToken(self: Store, uid: i64, scopes: ?Str, expires: ?i64) !Credential {
+        if (scopes) |list| {
+            if (list.len > 512) return error.InvalidScope;
+            for (list) |c| if (c < 32 or c > 126) return error.InvalidScope;
+        }
+        const secret = try random(self.io);
+        const Model = struct {
+            id: i64 = 0,
+            user_id: i64,
+            digest: Str,
+            scopes: ?Str,
+            expires_at: ?i64,
+            pub const table = "api_tokens";
+        };
+        const id = try db.insert(Model, self.conn, .{ .user_id = uid, .digest = &digest(&secret), .scopes = scopes, .expires_at = expires });
+        var token: Credential = .{ .id = id, .len = 0 };
+        token.len = (try std.fmt.bufPrint(&token.bytes, "bzg_{d}_{s}", .{ id, &secret })).len;
+        return token;
+    }
+    pub fn resolveToken(self: Store, value: Str, now: i64) !?Access {
+        if (!std.mem.startsWith(u8, value, "bzg_") or value.len < 70 or value.len > 88) return null;
+        const sep = value.len - 65;
+        if (value[sep] != '_' or value[4] == '0') return null;
+        for (value[4..sep]) |c| if (!std.ascii.isDigit(c)) return null;
+        const id = std.fmt.parseInt(i64, value[4..sep], 10) catch return null;
+        const token = blk: {
+            var rows = try self.query("SELECT user_id,digest,scopes FROM api_tokens WHERE id=? AND (expires_at IS NULL OR expires_at>?)", &.{ .{ .int = id }, .{ .int = now } });
+            defer rows.deinit();
+            if (!try rows.next() or !equal(digest(value[sep + 1 ..]), try rows.text(1))) return null;
+            var access = Access{ .id = id, .user_id = try rows.int(0) };
+            if (!try rows.isNull(2)) {
+                const list = try rows.text(2);
+                if (list.len > access.scopes.len) return error.InvalidScope;
+                @memcpy(access.scopes[0..list.len], list);
+                access.len = list.len;
+            }
+            break :blk access;
+        };
+        try self.exec("UPDATE api_tokens SET last_used_at=? WHERE id=?", &.{ .{ .int = now }, .{ .int = id } });
+        return token;
+    }
+    pub fn revokeToken(self: Store, uid: i64, id: i64) !void {
+        try self.exec("DELETE FROM api_tokens WHERE user_id=? AND id=?", &.{ .{ .int = uid }, .{ .int = id } });
+    }
+    pub fn revokeTokens(self: Store, uid: i64) !void {
+        try self.exec("DELETE FROM api_tokens WHERE user_id=?", &.{.{ .int = uid }});
+    }
+};
+
+pub fn can(comptime Policy: type, actor: anytype, action: Policy.Action, resource: anytype) bool {
+    if (@typeInfo(Policy.Action) != .@"enum") @compileError("Policy.Action must be an enum");
+    if (@hasDecl(Policy, "before")) if (Policy.before(actor, action, resource)) |decision| return decision;
+    return Policy.allow(actor, action, resource);
+}
+pub fn authorize(comptime Policy: type, ctx: *b.Context, actor: anytype, action: Policy.Action, resource: anytype) !bool {
+    if (can(Policy, actor, action, resource)) return true;
+    ctx.status = .forbidden;
+    try ctx.text("Forbidden");
+    return false;
+}
+pub fn timestamp(ctx: *const b.Context) i64 {
+    return std.Io.Clock.real.now(ctx.io).toSeconds();
+}
+
+pub fn bearer(store: Store, ctx: *b.Context, scope: ?Str) !?Access {
+    const header = ctx.header("authorization") orelse "";
+    if (header.len > 7 and std.ascii.eqlIgnoreCase(header[0..7], "Bearer ")) {
+        if (try store.resolveToken(header[7..], timestamp(ctx))) |token| {
+            if (scope == null or token.can(scope.?)) return token;
+            ctx.status = .forbidden;
+            try ctx.text("Insufficient scope");
+            return null;
+        }
+    }
+    ctx.status = .unauthorized;
+    ctx.response.bearer_challenge = true;
+    try ctx.text("Bearer token required");
+    return null;
+}
+
+pub const Browser = struct {
+    secure: bool = true,
+    pub fn cookieName(self: Browser) Str {
+        return if (self.secure) "__Host-bazig_session" else "bazig_session";
+    }
+    fn set(self: Browser, ctx: *b.Context, token: Str, remember: bool) !void {
+        var buf: [180]u8 = undefined;
+        const age = if (token.len == 0) "; Max-Age=0" else if (remember) std.fmt.comptimePrint("; Max-Age={d}", .{persistent}) else "";
+        try ctx.setCookie(try std.fmt.bufPrint(&buf, "{s}={s}; HttpOnly; SameSite=Lax; Path=/{s}{s}", .{ self.cookieName(), token, age, if (self.secure) "; Secure" else "" }));
+    }
+    pub fn current(self: Browser, ctx: *b.Context, store: Store) !?Session {
+        const token = ctx.soleCookie(self.cookieName()) orelse return null;
+        const ts = timestamp(ctx);
+        const session = try store.find(token, ts) orelse return null;
+        if (session.remember) {
+            try store.renew(session, ts);
+            try self.set(ctx, token, true);
+        }
+        return session;
+    }
+    pub fn visitor(self: Browser, ctx: *b.Context, store: Store) !Session {
+        if (try self.current(ctx, store)) |session| return session;
+        const guest = try store.issue(null, null, false, timestamp(ctx));
+        try self.set(ctx, &guest.token, false);
+        return guest.session;
+    }
+    /// Reuse or create a session and reply with its CSRF token and nullable user ID.
+    pub fn bootstrap(self: Browser, ctx: *b.Context, store: Store) !void {
+        const session = try self.visitor(ctx, store);
+        ctx.response.no_store = true;
+        try ctx.json(.{ .csrf = @as(Str, &session.csrf), .user_id = session.user_id });
+    }
+    pub fn login(self: Browser, ctx: *b.Context, store: Store, previous: Session, email: Str, password: Str, remember: bool) !void {
+        const uid = try store.authenticate(email, password);
+        const signed = try store.issue(previous, uid, remember, timestamp(ctx));
+        try self.set(ctx, &signed.token, remember);
+    }
+    pub fn logout(self: Browser, ctx: *b.Context, store: Store, session: Session) !void {
+        try store.revoke(session);
+        try self.set(ctx, "", false);
+    }
+    pub fn verifyCsrf(ctx: *b.Context, session: Session, form: ?b.Form) !bool {
+        const token = ctx.header("X-CSRF-Token") orelse if (form) |fields| fields.get("_csrf") orelse "" else "";
+        if (session.matches(token)) return true;
+        ctx.status = .forbidden;
+        try ctx.text("Reload the form and try again.");
+        return false;
+    }
+};

@@ -1,0 +1,32 @@
+<h1>{{ title }}</h1>
+<form method="post" action="{{ path }}">
+  <input type="hidden" name="_csrf" value="{{ csrf }}">
+  @if (register) {
+    <label>{{ t.text("identity.username") }}<input name="username" pattern="[A-Za-z0-9_\-]@{3,40@}" required></label>
+  }
+  @if (login or register or forgot) {
+    <label>{{ t.text("auth.email") }}<input name="email" type="email" maxlength="254" autocomplete="email" required></label>
+  }
+  @if (verify or reset) {
+    @if (verify) {<p>{{ t.text("identity.instructions") }}</p>} else {<p>{{ t.text("identity.recovery") }}</p>}
+    <label>{{ t.text("identity.code") }}<input name="code" autocomplete="one-time-code" minlength="64" maxlength="64" required></label>
+  }
+  @if (login) {
+    <label>{{ t.text("identity.password") }}<input name="password" type="password" autocomplete="current-password" required></label>
+    <label class="check"><input type="checkbox" name="remember">{{ t.text("identity.remember") }}</label>
+  }
+  @if (register or reset) {
+    <label>{{ t.text("identity.password") }}<input name="password" type="password" minlength="12" maxlength="256" autocomplete="new-password" required></label>
+    <small>{{ t.text("identity.hint") }}</small>
+  }
+  <button>{{ action }}</button>
+</form>
+<nav>
+  @if (login) {
+    @if (register_enabled) {<a href="/register">{{ t.text("identity.register") }}</a>}
+    <a href="/forgot">{{ t.text("identity.forgot_link") }}</a>
+  } else {
+    <a href="/login">{{ t.text("auth.login.title") }}</a>
+    @if (forgot) {<a href="/reset">{{ t.text("identity.have_code") }}</a>}
+  }
+</nav>

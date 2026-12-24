@@ -1,0 +1,14 @@
+<h1>{{ t.text("journal.categories.title") }}</h1>
+<p class="meta">{{ t.text("journal.categories.note") }}</p>
+<table>
+@for (items) |entry| {<tr><td><a href="{{ entry.href }}">{{ entry.name }}</a></td><td class="actions"><form method="post" action="{{ entry.delete_href }}"><input type="hidden" name="_csrf" value="{{ csrf }}"><button class="quiet">{{ t.text("journal.categories.delete") }}</button></form></td></tr>
+}
+</table>
+<h2>{{ t.text("journal.categories.new") }}</h2>
+@if (failure) |message| {<p class="error" role="alert">{{ message }}</p>}
+<form method="post" action="/admin/categories">
+<input type="hidden" name="_csrf" value="{{ csrf }}">
+<label for="name">{{ t.text("journal.categories.name") }}</label>
+<input id="name" name="name" required maxlength="80" value="{{ name }}">
+<button>{{ t.text("journal.categories.add") }}</button>
+</form>

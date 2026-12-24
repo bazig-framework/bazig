@@ -1,0 +1,12 @@
+{
+  "required": "Le champ {field} est obligatoire.",
+  "min": "Le champ {field} doit être au moins {min}.",
+  "min.string": "Le champ {field} doit contenir au moins {min} octets.",
+  "max": "Le champ {field} doit être au plus {max}.",
+  "max.string": "Le champ {field} doit contenir au plus {max} octets.",
+  "invalid": "Le champ {field} est invalide.",
+  "type": "Le champ {field} n’a pas le bon type.",
+  "unknown_field": "Le champ {field} n’est pas autorisé.",
+  "fields.title": "Titre",
+  "fields.summary": "Résumé"
+}

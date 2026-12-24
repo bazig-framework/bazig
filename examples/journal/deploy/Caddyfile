@@ -1,0 +1,8 @@
+# Caddy obtains and renews the TLS certificate automatically.
+journal.example.org {
+	encode zstd gzip
+	request_body {
+		max_size 6MB
+	}
+	reverse_proxy 127.0.0.1:8080
+}

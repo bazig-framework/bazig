@@ -1,0 +1,1567 @@
+# src/root.zig
+pub const version: []const u8 = @import("build_options").version;
+pub const tls_enabled: bool = @import("build_options").tls_openssl;
+pub const Config = @import("config.zig");
+pub const Application = @import("application.zig");
+pub const Workspace = @import("workspace.zig");
+pub const Context = @import("context.zig");
+pub const Handler = @import("routing.zig").Handler;
+pub const serveConnection = @import("http.zig").serveConnection;
+pub const Server = @import("server.zig");
+pub const sse = @import("sse.zig");
+pub const websocket = @import("websocket.zig");
+pub const metrics = @import("metrics.zig");
+pub const keys = @import("keys.zig");
+pub const testing = @import("testing.zig");
+pub const RequestLog = Config.RequestLog;
+pub const Form = @import("forms.zig").Form;
+pub const FormResult = @import("forms.zig").FormResult;
+pub const Problem = @import("validation.zig").Problem;
+pub const validation = @import("validation.zig");
+pub const contract = @import("contract.zig");
+pub const Contract = contract.Contract;
+pub const escape = @import("forms.zig").escape;
+pub const html = @import("html.zig");
+pub const shutdown = @import("shutdown.zig");
+pub const multipart = @import("multipart.zig");
+pub const Upload = multipart.Upload;
+# src/config.zig
+address: std.Io.net.IpAddress = .{ .ip4 = .loopback(8000) },
+workers: u16 = 8,
+epoll_connections: u32 = 0,
+reuse_address: bool = false,
+header_bytes: usize = 8192,
+body_bytes: usize = 64 * 1024,
+scratch_bytes: usize = 32 * 1024,
+header_ms: u32 = 10_000,
+request_ms: u32 = 30_000,
+drain_ms: u32 = 5000,
+streams: u16 = 256,
+heartbeat_ms: u32 = 15_000,
+diagnostics: bool = false,
+development: bool = false,
+metrics_addr: ?std.Io.net.IpAddress = null,
+metrics: ?*@import("metrics.zig").Registry = null,
+access_log: ?*const fn (RequestLog) void = null,
+adopt_correlation: bool = false,
+trusted_proxies: TrustedProxies = .{},
+tls: ?Tls = null,
+pub const Tls = struct
+pub const TrustedProxies = @import("proxies.zig").TrustedProxies;
+pub const RequestLog = struct
+    pub fn stderr(record: RequestLog) void
+pub fn load(init: std.process.Init) !Config
+pub fn loadEnv(init: std.process.Init) !std.process.Environ.Map
+pub fn fromDotEnv(gpa: std.mem.Allocator, env: *const std.process.Environ.Map, bytes: []const u8) !Config
+pub fn mergeDotEnv(gpa: std.mem.Allocator, env: *const std.process.Environ.Map, bytes: []const u8) !std.process.Environ.Map
+pub fn fromEnv(env: *const std.process.Environ.Map) !Config
+pub fn validate(cfg: Config) !void
+# src/proxies.zig
+pub const TrustedProxies = struct
+    pub const capacity = 32;
+    pub fn parse(text: []const u8) error{InvalidTrustedProxies}!TrustedProxies
+    pub fn contains(list: *const TrustedProxies, address: IpAddress) bool
+    pub fn client(list: *const TrustedProxies, head: []const u8, peer: IpAddress) IpAddress
+# src/application.zig
+pub const Service = struct
+pub fn typeId(comptime T: type) *const anyopaque
+pub fn provide(app: *Application, ptr: anytype) !void
+pub fn init(gpa: std.mem.Allocator, config: Config) !Application
+pub fn deinit(app: *Application) void
+pub fn use(app: *Application, handler: routing.Handler) !void
+pub fn get(app: *Application, pattern: []const u8, handler: routing.Handler) !void
+pub fn route(app: *Application, method: std.http.Method, pattern: []const u8, handler: routing.Handler) !void
+pub fn finalize(app: *Application) void
+pub fn lookup(app: *const Application, method: std.http.Method, path: []const u8) !routing.Lookup
+pub fn named(app: *Application, method: std.http.Method, pattern: []const u8, name: []const u8, handler: routing.Handler) !void
+pub fn upload(app: *Application, method: std.http.Method, pattern: []const u8, name: []const u8, limits: @import("multipart.zig").Limits, handler: routing.Handler) !void
+pub fn sse(app: *Application, pattern: []const u8, name: []const u8, limits: @import("sse.zig").Limits, handler: routing.Handler) !void
+pub fn websocket(app: *Application, pattern: []const u8, name: []const u8, limits: @import("websocket.zig").Limits, handler: routing.Handler) !void
+pub fn operation(app: *Application, comptime C: type, comptime handler: fn (*Context, C.Input) anyerror!C.Response) !void
+pub fn uploadOperation(app: *Application, comptime C: type, limits: @import("multipart.zig").Limits, comptime handler: fn (*Context, C.Input) anyerror!C.Response) !void
+pub fn describeProblems(app: *Application, hook: contract.Describe) !void
+pub const Group = struct
+    pub fn named(g: Group, method: std.http.Method, pattern: []const u8, name: []const u8, handler: routing.Handler) !void
+pub fn group(app: *Application, prefix: []const u8) !Group
+pub fn url(app: *const Application, out: *std.Io.Writer, name: []const u8, params: []const routing.Param) !void
+pub fn writeRoutes(app: *const Application, out: *std.Io.Writer) !void
+# src/multipart.zig
+pub const Limits = struct
+pub const Options = struct
+pub const Upload = struct
+pub const File = struct
+    pub fn head(file: *const File, io: Io, buffer: []u8) ![]u8
+    pub fn keep(file: *File, io: Io, dir: Io.Dir, name: []const u8) !void
+    pub fn discard(file: *File, io: Io) void
+pub fn boundary(content_type: []const u8) ?[]const u8
+pub fn read(io: Io, gpa: std.mem.Allocator, reader: *Io.Reader, content_type: []const u8, options: Options) !Upload
+# src/sse.zig
+pub const buffer_bytes = 16 * 1024;
+pub const Event = struct
+    pub fn write(e: Event, w: *Io.Writer) (Io.Writer.Error || error{InvalidEvent})!void
+pub const Limits = struct
+pub const Route = struct
+pub const Stream = struct
+    pub fn send(s: Stream, event: Event) error{ StreamClosed, InvalidEvent, EventTooLarge }!void
+    pub fn close(s: Stream) void
+pub const Link = struct
+    pub fn start(link: *Link, route: *Route, res: *Response) !?Stream
+pub const Pool = struct
+    pub fn init(gpa: std.mem.Allocator, io: Io, streams: usize, heartbeat_ms: u32, drain_ms: u32, metrics: ?*Registry) !Pool
+    pub fn deinit(pool: *Pool) void
+    pub fn stop(pool: *Pool) void
+    pub fn count(pool: *Pool) usize
+    pub fn run(pool: *Pool) (Io.Cancelable || Io.ConcurrentError)!void
+# src/websocket.zig
+pub const max_send = sse.buffer_bytes - 4;
+pub const Limits = struct
+pub const Kind = enum { text, binary };
+pub const Message = struct { kind: Kind, data: []const u8 };
+pub fn Handlers(comptime State: type) type
+pub const Socket = struct
+    pub fn send(s: Socket, kind: Kind, data: []const u8) error{ StreamClosed, MessageTooLarge, InvalidMessage }!void
+    pub fn close(s: Socket, code: u16) void
+# src/workspace.zig
+pub fn init(gpa: std.mem.Allocator, config: Config) !Workspace
+pub fn deinit(space: *Workspace) void
+pub fn allocator(space: *Workspace) std.mem.Allocator
+pub fn reset(space: *Workspace) void
+# src/context.zig
+pub fn service(ctx: *const Context, comptime T: type) error{MissingService}!*T
+pub fn next(ctx: *Context) anyerror!void
+pub fn json(ctx: *Context, value: anytype) !void
+pub fn streamText(ctx: *Context, write: *const fn (*Context, *std.Io.Writer) anyerror!void) !void
+pub fn text(ctx: *Context, value: []const u8) !void
+pub fn param(ctx: *const Context, name: []const u8) ?[]const u8
+pub fn header(ctx: *const Context, name: []const u8) ?[]const u8
+pub fn clientAddress(ctx: *const Context) ?std.Io.net.IpAddress
+pub fn allocator(ctx: *const Context) std.mem.Allocator
+pub fn validateJson(ctx: *Context, comptime T: type) !?T
+pub fn form(ctx: *Context) !?forms.Form
+pub fn queryParams(ctx: *Context) !?forms.Form
+pub fn sendFile(ctx: *Context, dir: std.Io.Dir, sub_path: []const u8, content_type: []const u8, cache_control: []const u8) !bool
+pub fn html(ctx: *Context, body: []const u8) !void
+pub fn beginHtml(ctx: *Context, buffer: []u8) !std.http.BodyWriter
+pub fn sse(ctx: *Context) !?@import("sse.zig").Stream
+pub fn websocket(ctx: *Context, state: anytype, comptime on: @import("websocket.zig").Handlers(@TypeOf(state))) !?@import("websocket.zig").Socket
+pub fn cookie(ctx: *const Context, name: []const u8) ?[]const u8
+pub fn soleCookie(ctx: *const Context, name: []const u8) ?[]const u8
+pub fn setCookie(ctx: *Context, value: []const u8) !void
+pub fn signedCookie(ctx: *const Context, keys: *const Keyring, name: []const u8) ?[]const u8
+pub fn setSignedCookie(ctx: *Context, keys: *const Keyring, name: []const u8, value: []const u8, attributes: []const u8) !void
+pub fn redirect(ctx: *Context, location: []const u8) !void
+pub fn deferAfter(
+pub fn sendCompressed(ctx: *Context, status: std.http.Status, bytes: []const u8, content_type: []const u8) !void
+# src/routing.zig
+pub const Handler = *const fn (*Context) anyerror!void;
+pub const Methods = std.enums.EnumSet(Method);
+pub const Lookup = union(enum) { missing, method_not_allowed: Methods, found: Match };
+pub const Match = struct
+    pub fn param(m: Match, name: []const u8) ?[]const u8
+pub const Route = struct
+    pub fn before(_: void, a: Route, b: Route) bool
+pub fn register(routes: *std.ArrayList(Route), gpa: mem.Allocator, method: Method, pattern: []const u8, name: ?[]const u8, handler: Handler, upload: ?Limits) !void
+pub fn lookup(routes: []const Route, method: Method, path: []const u8) Lookup
+pub const Param = struct { name: []const u8, value: []const u8 };
+pub fn writePath(out: *std.Io.Writer, pattern: []const u8, params: []const Param) !void
+# src/http.zig
+pub const Response = struct
+    pub const max_extra_headers = 8;
+    pub fn begin(res: *Response, status: http.Status, content_type: []const u8, buffer: []u8) !http.BodyWriter
+    pub fn beginWithHeaders(
+    pub fn beginEvents(res: *Response) !void
+    pub fn send(res: *Response, status: http.Status, bytes: []const u8) !void
+    pub fn sendAsset(res: *Response, bytes: []const u8, mime: []const u8, cache: []const u8, etag: []const u8) !void
+    pub fn sendFile(res: *Response, io: std.Io, status: http.Status, file: std.Io.File, size: u64, kind: []const u8, cache: []const u8) !void
+    pub fn sendAs(res: *Response, status: http.Status, bytes: []const u8, kind: []const u8, location: ?[]const u8) !void
+    pub fn sendWithHeaders(
+    pub fn sendNotModified(res: *Response, etag: []const u8, additional: []const http.Header) !bool
+pub fn serveConnection(app: *const Application, space: *Workspace, io: std.Io, in: *std.Io.Reader, out: *std.Io.Writer) !void
+pub fn serveFrom(app: *const Application, space: *Workspace, io: std.Io, in: *std.Io.Reader, out: *std.Io.Writer, peer: ?std.Io.net.IpAddress) !void
+pub fn receive(wire: *http.Server, limit: usize) !?http.Server.Request
+pub fn process(app: *const Application, space: *Workspace, io: std.Io, request: *http.Server.Request, stopping: ?*const std.Io.Event, link: ?*@import("sse.zig").Link, metrics: ?*@import("metrics.zig").Registry, peer: ?std.Io.net.IpAddress) !bool
+# src/server.zig
+pub fn start(app: *const Application, io: Io) !*Server
+pub fn address(server: *const Server) net.IpAddress
+pub fn metricsAddress(server: *const Server) ?net.IpAddress
+pub fn metricsRegistry(server: *const Server) ?*Registry
+pub fn stop(server: *Server) void
+pub fn deinit(server: *Server) void
+# src/metrics.zig
+pub const max_series = 1024;
+pub const max_collectors = 8;
+pub const Collector = struct
+pub const Registry = struct
+    pub fn init(gpa: std.mem.Allocator, io: Io) Registry
+    pub fn deinit(self: *Registry) void
+    pub fn addCollector(self: *Registry, ptr: *anyopaque, call: *const fn (*anyopaque, *Registry) void) !void
+    pub fn observeHttp(self: *Registry, route: []const u8, method: []const u8, status: u16, duration_ns: u64) void
+    pub fn observeDbQuery(self: *Registry, dialect: []const u8, operation: []const u8, duration_ns: u64, ok: bool) void
+    pub fn setDbPool(self: *Registry, pool: []const u8, open: usize, idle: usize, in_use: usize) void
+    pub fn observeDbAcquire(self: *Registry, pool: []const u8, duration_ns: u64, ok: bool) void
+    pub fn setQueueDepth(self: *Registry, queue_name: []const u8, pending: usize, failed: usize) void
+    pub fn observeJob(self: *Registry, queue_name: []const u8, job_type: []const u8, outcome: []const u8) void
+    pub fn setSseStreams(self: *Registry, route: []const u8, active: usize) void
+    pub fn setWebsocketConnections(self: *Registry, route: []const u8, active: usize) void
+    pub fn render(self: *Registry, gpa: std.mem.Allocator) error{OutOfMemory}![]u8
+# src/keys.zig
+pub const signature_len = 43;
+pub const max_previous = 8;
+pub const Keyring = struct
+    pub fn fromEnv(env: *const std.process.Environ.Map) !Keyring
+    pub fn parse(current: []const u8, previous: []const u8) !Keyring
+    pub fn sign(ring: *const Keyring, gpa: std.mem.Allocator, purpose: []const u8, value: []const u8) ![]u8
+    pub fn unsign(ring: *const Keyring, purpose: []const u8, signed: []const u8) ?[]const u8
+    pub fn signUrl(ring: *const Keyring, gpa: std.mem.Allocator, target: []const u8, expires: i64) ![]u8
+    pub fn verifyUrl(ring: *const Keyring, path: []const u8, query: []const u8, now: i64) bool
+# src/testing.zig
+pub const sweep = @import("sweep.zig").sweep;
+pub const SweepOptions = @import("sweep.zig").SweepOptions;
+pub const Fault = @import("sweep.zig").Fault;
+pub const Faults = @import("sweep.zig").Faults;
+pub const Client = struct
+    pub fn init(app: *const Application, gpa: std.mem.Allocator, io: std.Io) Client
+    pub fn get(client: Client, path: []const u8) !Response
+    pub fn postForm(client: Client, path: []const u8, body: []const u8) !Response
+    pub fn postJson(client: Client, path: []const u8, body: []const u8) !Response
+    pub fn request(client: Client, method: std.http.Method, path: []const u8, payload: []const u8, headers: []const std.http.Header) !Response
+    pub fn raw(client: Client, method: std.http.Method, bytes: []const u8) !Response
+pub const Browser = struct
+    pub fn init(app: *const Application, gpa: std.mem.Allocator, io: std.Io) Browser
+    pub fn deinit(browser: *Browser) void
+    pub fn get(browser: *Browser, path: []const u8) !Response
+    pub fn postForm(browser: *Browser, path: []const u8, body: []const u8) !Response
+    pub fn request(browser: *Browser, method: std.http.Method, path: []const u8, payload: []const u8, headers: []const std.http.Header) !Response
+pub const Response = struct
+    pub fn deinit(res: *Response) void
+    pub fn header(res: *const Response, name: []const u8) ?[]const u8
+    pub fn expectStatus(res: *const Response, status: std.http.Status) !void
+    pub fn expectBody(res: *const Response, body: []const u8) !void
+# src/sweep.zig
+pub const Fault = enum
+pub const Faults = struct
+    pub fn admit(f: *Faults, name: []const u8) error{Unavailable}!bool
+pub const SweepOptions = struct
+pub fn sweep(comptime Case: type, options: SweepOptions) !void
+# src/forms.zig
+pub const max_fields = 64;
+pub const Field = struct { key: []const u8, value: []const u8 };
+pub const Form = struct
+    pub fn get(form: Form, key: []const u8) ?[]const u8
+    pub fn decode(form: Form, comptime T: type) FormResult(T)
+pub fn FormResult(comptime T: type) type
+pub fn parse(gpa: std.mem.Allocator, body: []const u8) !Form
+pub const Escaped = struct
+    pub fn format(escaped: Escaped, out: *std.Io.Writer) std.Io.Writer.Error!void
+pub fn escape(text: []const u8) Escaped
+# src/validation.zig
+pub const Problem = struct { field: []const u8, code: []const u8 };
+pub fn read(ctx: *Context, comptime T: type) !?T
+pub fn Parsed(comptime T: type) type
+pub fn parse(ctx: *Context, comptime T: type) !Parsed(T)
+pub fn Body(comptime T: type) type
+pub fn body(ctx: *Context, comptime T: type) error{OutOfMemory}!Body(T)
+pub fn ruleFor(comptime T: type, comptime name: []const u8) RuleType(T, name)
+pub fn isRequired(comptime rule: anytype) bool
+pub fn check(value: anytype, comptime rule: anytype) ?[]const u8
+pub const Limits = struct
+    pub fn jsonStringify(l: Limits, w: anytype) !void
+pub fn limits(comptime T: type, path: []const u8) Limits
+# src/contract.zig
+pub const Location = enum { path, query, header, cookie, body };
+pub const Body = union(enum)
+pub const Problems = enum { rfc9457, legacy };
+pub const Check = enum { debug, always, never };
+pub const Security = struct
+    pub const Scheme = union(enum)
+pub const Annotation = struct
+pub const Spec = struct
+pub fn Binary(comptime media: []const u8) type
+        pub const media_type = media;
+pub const FieldError = struct
+    pub fn jsonStringify(e: FieldError, w: anytype) !void
+pub const ProblemDetails = struct
+pub const Describe = *const fn (*Context, FieldError) anyerror!?[]const u8;
+pub fn Multipart(comptime T: type) type
+pub fn Contract(comptime spec: Spec) type
+        pub const definition = spec;
+        pub const Input = struct
+        pub const Response = spec.responses;
+pub fn endpoint(comptime C: type, comptime handler: fn (*Context, C.Input) anyerror!C.Response) fn (*Context) anyerror!void
+pub fn problem(ctx: *Context, status: std.http.Status, details: ProblemDetails) !void
+# src/html.zig
+pub const max_depth = 32;
+pub fn sanitize(out: *Writer, text: ?*Writer, input: []const u8) Writer.Error!void
+# src/shutdown.zig
+pub const Options = struct
+pub fn wait(io: Io, options: Options) !void
+# src/assets/root.zig
+pub const valid = @import("paths.zig").valid;
+pub const mime = @import("paths.zig").mime;
+pub const Input = @import("manifest.zig").Input;
+pub const Manifest = @import("manifest.zig").Manifest;
+pub const ViteManifest = @import("vite.zig").ViteManifest;
+pub const Vite = @import("vite.zig").Vite;
+pub const ViteMount = @import("vite.zig").ViteMount;
+pub const DevReload = @import("reload.zig").DevReload;
+pub const build = @import("files.zig").build;
+pub const read = @import("files.zig").read;
+pub fn validatePrefixOrigin(prefix: Bytes, origin: Bytes) !void
+pub const Resolver = struct
+    pub fn url(r: Resolver, buffer: []u8, name: Bytes) !Bytes
+    pub fn stylesheet(r: Resolver, out: *std.Io.Writer, name: Bytes) !void
+    pub fn script(r: Resolver, out: *std.Io.Writer, name: Bytes) !void
+pub const Mount = struct
+    pub const Source = union(enum)
+    pub fn register(m: Mount, app: *bazig.Application, handler: *const fn (*bazig.Context) anyerror!void) !void
+    pub fn serve(m: Mount, ctx: *bazig.Context) !void
+# src/assets/paths.zig
+pub fn valid(path: []const u8) bool
+pub fn mime(name: []const u8) ?[]const u8
+# src/assets/manifest.zig
+pub const Input = struct { name: Bytes, bytes: Bytes, fingerprint: bool = true };
+pub const Manifest = struct
+    pub const Entry = struct { name: Bytes, path: Bytes };
+    pub const max_entries = 4096;
+    pub const max_bytes = 16 * 1024 * 1024;
+    pub fn init(gpa: Allocator, inputs: []const Input) !Manifest
+    pub fn deinit(self: *Manifest) void
+    pub fn path(self: *const Manifest, name: Bytes) !Bytes
+    pub fn write(self: *const Manifest, out: *std.Io.Writer) !void
+    pub fn parse(gpa: Allocator, bytes: Bytes) !Manifest
+    pub fn matches(name: Bytes, dest: Bytes, bytes: Bytes) bool
+pub const matches = Manifest.matches;
+# src/assets/vite.zig
+pub const ViteManifest = struct
+    pub const Chunk = struct
+    pub const max_entries = 4096;
+    pub const max_bytes = 16 * 1024 * 1024;
+    pub fn deinit(self: *ViteManifest) void
+    pub fn chunk(self: *const ViteManifest, name: Bytes) !*const Chunk
+    pub fn load(gpa: Allocator, io: std.Io, dir: std.Io.Dir, max_bytes_limit: usize) !ViteManifest
+    pub fn parse(gpa: Allocator, bytes: Bytes) !ViteManifest
+pub const Vite = struct
+    pub const Mode = union(enum)
+    pub fn init(config: bazig.Config, manifest: ?*const ViteManifest, dev_url: ?Bytes) !Vite
+    pub fn url(v: Vite, buffer: []u8, name: Bytes) !Bytes
+    pub fn tags(v: Vite, out: *std.Io.Writer, entries: []const Bytes) !void
+pub const ViteMount = struct
+    pub fn register(m: ViteMount, app: *bazig.Application, handler: *const fn (*bazig.Context) anyerror!void) !void
+    pub fn serve(m: ViteMount, ctx: *bazig.Context) !void
+# src/assets/reload.zig
+pub const DevReload = struct
+    pub const endpoint = "/__bazig/reload";
+    pub const script_path = "/__bazig/reload.js";
+    pub fn fromEnv(config: bazig.Config, env: *const std.process.Environ.Map) DevReload
+    pub fn register(self: DevReload, app: *bazig.Application) !bool
+    pub fn script(self: DevReload, out: *std.Io.Writer) !void
+# src/assets/files.zig
+pub fn read(gpa: std.mem.Allocator, io: Io, root: Io.Dir, name: []const u8, max_bytes: usize) ![]u8
+pub fn build(gpa: std.mem.Allocator, io: Io, source: Io.Dir, dest: Io.Dir, names: []const []const u8, max_bytes: usize) !Manifest
+# src/auth/root.zig
+pub const schema = @import("schema.zig").schema;
+pub const rbac = @import("rbac.zig");
+pub const Notifier = notify.Notifier;
+pub const Purpose = notify.Purpose;
+pub const Message = notify.Message;
+pub const FakeNotifier = notify.FakeNotifier;
+pub const LogNotifier = notify.LogNotifier;
+pub const RateLimiter = @import("limiter.zig").RateLimiter;
+pub const lifetime = 7200;
+pub const persistent = 30 * 86400;
+pub const Session = struct
+    pub fn matches(self: Session, value: Str) bool
+pub const Issued = struct { token: Code, session: Session };
+pub const Credential = struct
+    pub fn value(self: *const Credential) Str
+pub const Access = struct
+    pub fn can(self: *const Access, scope: Str) bool
+pub const Store = struct
+    pub fn register(self: Store, name: Str, email: Str, password: Str, now: i64) !i64
+            pub const table = "users";
+    pub fn authenticate(self: Store, email: Str, password: Str) !i64
+    pub fn isEmailVerified(self: Store, uid: i64) !bool
+    pub fn resendVerification(self: Store, uid: i64, now: i64) !void
+    pub fn requestPasswordReset(self: Store, email: Str, now: i64) !void
+    pub fn verifyEmail(self: Store, code: Str, now: i64) !void
+    pub fn resetPassword(self: Store, code: Str, password: Str, now: i64) !void
+    pub fn issue(self: Store, previous: ?Session, uid: ?i64, remember: bool, now: i64) !Issued
+    pub fn find(self: Store, token: Str, now: i64) !?Session
+    pub fn renew(self: Store, session: Session, now: i64) !void
+    pub fn revoke(self: Store, session: Session) !void
+    pub fn revokeSessions(self: Store, uid: i64) !void
+    pub fn createToken(self: Store, uid: i64, scopes: ?Str, expires: ?i64) !Credential
+            pub const table = "api_tokens";
+    pub fn resolveToken(self: Store, value: Str, now: i64) !?Access
+    pub fn revokeToken(self: Store, uid: i64, id: i64) !void
+    pub fn revokeTokens(self: Store, uid: i64) !void
+pub fn can(comptime Policy: type, actor: anytype, action: Policy.Action, resource: anytype) bool
+pub fn authorize(comptime Policy: type, ctx: *b.Context, actor: anytype, action: Policy.Action, resource: anytype) !bool
+pub fn timestamp(ctx: *const b.Context) i64
+pub fn bearer(store: Store, ctx: *b.Context, scope: ?Str) !?Access
+pub const Browser = struct
+    pub fn cookieName(self: Browser) Str
+    pub fn current(self: Browser, ctx: *b.Context, store: Store) !?Session
+    pub fn visitor(self: Browser, ctx: *b.Context, store: Store) !Session
+    pub fn bootstrap(self: Browser, ctx: *b.Context, store: Store) !void
+    pub fn login(self: Browser, ctx: *b.Context, store: Store, previous: Session, email: Str, password: Str, remember: bool) !void
+    pub fn logout(self: Browser, ctx: *b.Context, store: Store, session: Session) !void
+    pub fn verifyCsrf(ctx: *b.Context, session: Session, form: ?b.Form) !bool
+# src/auth/schema.zig
+pub const schema: db.Migration = .{ .id = "0001_identity", .kind = .{ .schema = .{ .up = up, .down = down } } };
+pub fn foreign(name: []const u8, table: []const u8, nullable: bool) db.Column
+# src/auth/rbac.zig
+pub const schema: db.Migration = .{ .id = "0002_roles", .kind = .{ .schema = .{ .up = up, .down = down } } };
+pub const PermissionSet = struct
+    pub fn has(self: *const PermissionSet, name: []const u8) bool
+    pub fn deinit(self: *PermissionSet) void
+pub fn loadPermissions(conn: db.Conn, alloc: std.mem.Allocator, user_id: i64) !PermissionSet
+# src/auth/limiter.zig
+pub fn RateLimiter(comptime capacity: usize) type
+        pub fn retry(self: *@This(), io: std.Io, key: []const u8, now: i64) u32
+        pub fn allow(self: *@This(), ctx: *Context, key: []const u8) !bool
+# src/cache/root.zig
+pub const Memory = @import("memory.zig");
+pub const Options = struct
+pub const Pair = struct { key: Bytes, value: Bytes };
+pub const Batch = struct
+    pub fn deinit(self: *Batch) void
+pub const Json = struct
+    pub fn encode(a: Allocator, value: anytype) ![]u8
+    pub fn decode(comptime T: type, a: Allocator, bytes: Bytes) !T
+pub fn typed(comptime T: type, comptime Codec: type, store: anytype) Typed(T, Codec, @TypeOf(store))
+            pub fn deinit(self: *@This()) void
+        pub fn put(self: @This(), key: Bytes, value: T, opt: Options) !void
+        pub fn get(self: @This(), gpa: Allocator, key: Bytes) !?Result
+pub const LocalLocks = @import("locks.zig");
+pub const Loader = struct
+pub const Remember = struct
+pub fn deadline(io: std.Io, ms: u32) std.Io.Timeout
+pub const SqlLocks = @import("sql_locks.zig");
+pub fn acquireLease(comptime Owner: type, store: anytype, key: Bytes, lease_ms: u32, wait_ms: u32) !Owner
+# src/cache/memory.zig
+pub const Config = struct
+    pub fn validate(c: Config) !void
+pub const Stats = struct
+pub fn init(gpa: Allocator, io: Io, clock: Clock, config: Config) !Memory
+pub fn deinit(m: *Memory) void
+pub fn stats(m: *Memory) Stats
+pub fn get(m: *Memory, gpa: Allocator, key: Bytes) !?[]u8
+pub fn pull(m: *Memory, gpa: Allocator, key: Bytes) !?[]u8
+pub fn has(m: *Memory, key: Bytes) !bool
+pub fn forget(m: *Memory, key: Bytes) !bool
+pub fn put(m: *Memory, key: Bytes, value: Bytes, opt: Options) !void
+pub fn forever(m: *Memory, key: Bytes, value: Bytes) !void
+pub fn add(m: *Memory, key: Bytes, value: Bytes, opt: Options) !bool
+pub fn flushTag(m: *Memory, tag: Bytes) !usize
+pub fn increment(m: *Memory, key: Bytes, amount: u63) !i64
+pub fn decrement(m: *Memory, key: Bytes, amount: u63) !i64
+pub fn getMany(m: *Memory, gpa: Allocator, keys: []const Bytes) !cache.Batch
+pub fn putMany(m: *Memory, items: []const cache.Pair, opt: Options) !void
+pub fn awaitRefreshes(m: *Memory) !void
+pub fn remember(m: *Memory, gpa: Allocator, key: Bytes, opt: cache.Remember, loader: cache.Loader) ![]u8
+# src/cache/locks.zig
+pub fn init(gpa: std.mem.Allocator, io: Io, clock: Clock, limit: u32) !Locks
+pub fn deinit(self: *Locks) void
+pub fn acquire(self: *Locks, key: Bytes, lease_ms: u32, wait_ms: u32) !u64
+pub fn renew(self: *Locks, key: Bytes, fence: u64, lease_ms: u32) !void
+pub fn release(self: *Locks, key: Bytes, fence: u64) !void
+# src/cache/sql_locks.zig
+pub const schema: db.Migration = .{ .id = "0001_bazig_locks", .kind = .{ .schema = .{ .up = up, .down = down } } };
+pub fn acquire(self: Locks, key: Bytes, lease_ms: u32, wait_ms: u32) !i64
+pub fn tryAcquire(self: Locks, key: Bytes, lease_ms: u32) !?i64
+pub fn renew(self: Locks, key: Bytes, fence: i64, ms: u32) !void
+pub fn release(self: Locks, key: Bytes, fence: i64) !void
+# src/db/root.zig
+pub const Dialect = @import("dialect.zig").Dialect;
+pub const Pool = @import("pool.zig").Pool;
+pub const PoolOptions = @import("pool.zig").Options;
+pub const SslMode = @import("transport.zig").SslMode;
+pub const Transport = @import("transport.zig").Transport;
+pub const isLoopbackHost = @import("transport.zig").isLoopbackHost;
+pub const mayRevealPassword = @import("transport.zig").mayRevealPassword;
+pub const Schema = @import("schema.zig").Schema;
+pub const Column = @import("schema.zig").Column;
+pub const ColumnOptions = @import("schema.zig").ColumnOptions;
+pub const ForeignKey = @import("schema.zig").ForeignKey;
+pub const OnDelete = @import("schema.zig").OnDelete;
+pub const SearchField = @import("schema.zig").SearchField;
+pub const SearchWeight = @import("schema.zig").SearchWeight;
+pub const SearchColumnOptions = @import("schema.zig").SearchColumnOptions;
+pub const SearchConfig = search.Config;
+pub const SearchMode = search.Mode;
+pub const SearchOptions = search.Options;
+pub const RankWeights = search.RankWeights;
+pub const RankOptions = search.RankOptions;
+pub const Migration = @import("migrations.zig").Migration;
+pub const MigrateAction = @import("migrations.zig").Action;
+pub const migrate = @import("migrations.zig").run;
+pub const Seeder = @import("migrations.zig").Seeder;
+pub const Seed = @import("migrations.zig").Seed;
+pub const seed = @import("migrations.zig").seed;
+pub const query = @import("query.zig");
+pub const Op = query.Op;
+pub const Order = query.Order;
+pub const Compiled = query.Compiled;
+pub const TableQuery = query.TableQuery;
+pub const ModelQuery = query.ModelQuery;
+pub fn from(comptime Model: type, gpa: std.mem.Allocator) ModelQuery(Model)
+pub fn table(gpa: std.mem.Allocator, table_name: []const u8) TableQuery
+pub const mapper = @import("mapper.zig");
+pub const Result = mapper.Result;
+pub const List = mapper.List;
+pub const find = mapper.find;
+pub const insert = mapper.insert;
+pub const update = mapper.update;
+pub const delete = mapper.delete;
+pub const hydrate = mapper.hydrate;
+pub const freeModel = mapper.freeModel;
+pub const Tracker = @import("tracker.zig").Tracker;
+pub const TrackerOptions = @import("tracker.zig").Options;
+pub const relations = @import("relations.zig");
+pub const belongsTo = relations.BelongsTo;
+pub const hasMany = relations.HasMany;
+pub const manyToMany = relations.ManyToMany;
+pub const load = relations.load;
+pub const testing = @import("testing.zig");
+pub const Factory = @import("factory.zig").Factory;
+pub const Value = union(enum)
+pub const Error = error
+pub const Rows = struct
+    pub const VTable = struct
+    pub fn deinit(rows: *Rows) void
+    pub fn next(rows: *Rows) Error!bool
+    pub fn columnCount(rows: *const Rows) usize
+    pub fn columnName(rows: *const Rows, index: usize) Error![]const u8
+    pub fn isNull(rows: *const Rows, index: usize) Error!bool
+    pub fn boolean(rows: *const Rows, index: usize) Error!bool
+    pub fn int(rows: *const Rows, index: usize) Error!i64
+    pub fn real(rows: *const Rows, index: usize) Error!f64
+    pub fn text(rows: *const Rows, index: usize) Error![]const u8
+    pub fn blob(rows: *const Rows, index: usize) Error![]const u8
+pub const Conn = struct
+    pub const VTable = struct
+    pub fn query(conn: Conn, sql: []const u8, params: []const Value) Error!Rows
+    pub fn exec(conn: Conn, sql: []const u8, params: []const Value) Error!void
+    pub fn script(conn: Conn, sql: []const u8) Error!void
+    pub fn begin(conn: Conn) Error!Transaction
+    pub fn savepoint(conn: Conn, name: []const u8) Error!Savepoint
+    pub fn inTransaction(conn: Conn) bool
+    pub fn changes(conn: Conn) usize
+    pub fn lastInsertRowId(conn: Conn) i64
+    pub fn errorMessage(conn: Conn) []const u8
+pub const Transaction = struct
+    pub fn commit(tx: *Transaction) Error!void
+    pub fn rollback(tx: *Transaction) Error!void
+    pub fn deinit(tx: *Transaction) void
+pub const Savepoint = struct
+    pub fn name(sp: *const Savepoint) []const u8
+    pub fn release(sp: *Savepoint) Error!void
+    pub fn rollback(sp: *Savepoint) Error!void
+    pub fn deinit(sp: *Savepoint) void
+# src/db/dialect.zig
+pub const Dialect = enum
+    pub fn quoteIdent(dialect: Dialect, writer: *std.Io.Writer, ident: []const u8) std.Io.Writer.Error!void
+    pub fn placeholder(dialect: Dialect, writer: *std.Io.Writer, index_one_based: usize) std.Io.Writer.Error!void
+    pub fn supportsReturning(dialect: Dialect) bool
+    pub fn transactionalDdl(dialect: Dialect) bool
+# src/db/pool.zig
+pub const Options = struct
+pub fn Pool(comptime Driver: type) type
+        pub fn init(gpa: std.mem.Allocator, io: Io, config: Driver.Config, options: Options) !Self
+        pub fn deinit(pool: *Self) void
+        pub fn acquire(pool: *Self) !Driver.Connection
+        pub fn release(pool: *Self, conn: Driver.Connection) void
+# src/db/transport.zig
+pub const SslMode = enum
+pub const Transport = struct
+    pub fn connect(gpa: std.mem.Allocator, io: Io, host: []const u8, port: u16, timeout_ms: u32, allow_tls: bool) !*Transport
+    pub fn upgradeTls(t: *Transport, gpa: std.mem.Allocator, io: Io, host: []const u8, mode: SslMode) !void
+    pub fn reader(t: *Transport) *Io.Reader
+    pub fn writer(t: *Transport) *Io.Writer
+    pub fn flush(t: *Transport) !void
+    pub fn close(t: *Transport, gpa: std.mem.Allocator, io: Io) void
+pub fn isLoopbackHost(host: []const u8) bool
+pub fn mayRevealPassword(host: []const u8, mode: SslMode, allow_insecure_auth: bool) bool
+# src/db/schema.zig
+pub const OnDelete = enum { no_action, restrict, cascade, set_null };
+pub const SearchWeight = enum
+    pub fn label(weight: SearchWeight) u8
+pub const SearchField = struct
+pub const SearchColumnOptions = struct
+pub const ForeignKey = struct
+pub const Default = union(enum)
+pub const ColumnOptions = struct
+pub const ColumnType = union(enum)
+pub const Column = struct
+    pub fn id(name: []const u8) Column
+    pub fn int(name: []const u8, opts: ColumnOptions) Column
+    pub fn bigInt(name: []const u8, opts: ColumnOptions) Column
+    pub fn string(name: []const u8, max_len: u16, opts: ColumnOptions) Column
+    pub fn text(name: []const u8, opts: ColumnOptions) Column
+    pub fn boolean(name: []const u8, opts: ColumnOptions) Column
+    pub fn float(name: []const u8, opts: ColumnOptions) Column
+    pub fn blob(name: []const u8, opts: ColumnOptions) Column
+    pub fn timestamp(name: []const u8, opts: ColumnOptions) Column
+pub const Schema = struct
+    pub fn init(gpa: std.mem.Allocator) Schema
+    pub fn deinit(s: *Schema) void
+    pub fn createTable(s: *Schema, name: []const u8, columns: []const Column) !void
+    pub fn addColumn(s: *Schema, table: []const u8, column: Column) !void
+    pub fn dropColumn(s: *Schema, table: []const u8, column: []const u8) !void
+    pub fn dropTable(s: *Schema, name: []const u8) !void
+    pub fn dropTableIfExists(s: *Schema, name: []const u8) !void
+    pub fn createIndex(s: *Schema, name: []const u8, table: []const u8, columns: []const []const u8, unique: bool) !void
+    pub fn dropIndex(s: *Schema, name: []const u8, table: []const u8) !void
+    pub fn addSearchColumn(s: *Schema, table: []const u8, column: []const u8, options: SearchColumnOptions) !void
+    pub fn compile(s: *const Schema, dialect: Dialect, w: *std.Io.Writer) (std.Io.Writer.Error || error{Unsupported})!void
+    pub fn hash(s: *const Schema, hasher: *Sha256) void
+# src/db/migrations.zig
+pub const SchemaFn = *const fn (*Schema) anyerror!void;
+pub const Migration = struct
+    pub fn checksum(m: Migration, gpa: std.mem.Allocator) ![32]u8
+pub const Action = enum { up, status, rollback, reset, fresh };
+pub const Seed = struct
+pub const Seeder = struct
+pub fn run(conn: Conn, gpa: std.mem.Allocator, items: []const Migration, action: Action, out: *std.Io.Writer) !void
+pub fn seed(conn: Conn, io: std.Io, gpa: std.mem.Allocator, items: []const Seeder, out: *std.Io.Writer) !void
+# src/db/query.zig
+pub const Op = enum
+    pub fn sql(op: Op) []const u8
+pub const Order = enum
+    pub fn sql(dir: Order) []const u8
+pub const Compiled = struct
+    pub fn deinit(c: *Compiled, gpa: std.mem.Allocator) void
+pub fn toValue(val: anytype) Value
+pub const TableQuery = struct
+    pub fn init(gpa: std.mem.Allocator, table_name: []const u8) TableQuery
+    pub fn deinit(q: *TableQuery) void
+    pub fn select(q: *TableQuery, cols: []const []const u8) !void
+    pub fn join(q: *TableQuery, table_name: []const u8, left_col: []const u8, right_col: []const u8) !void
+    pub fn leftJoin(q: *TableQuery, table_name: []const u8, left_col: []const u8, right_col: []const u8) !void
+    pub fn where(q: *TableQuery, col: []const u8, op: Op, val: Value) !void
+    pub fn orWhere(q: *TableQuery, col: []const u8, op: Op, val: Value) !void
+    pub fn whereIn(q: *TableQuery, col: []const u8, vals: []const Value) !void
+    pub fn whereNull(q: *TableQuery, col: []const u8) !void
+    pub fn whereNotNull(q: *TableQuery, col: []const u8) !void
+    pub fn groupBy(q: *TableQuery, col: []const u8) !void
+    pub fn having(q: *TableQuery, expr: []const u8, op: Op, val: Value) !void
+    pub fn orderBy(q: *TableQuery, col: []const u8, dir: Order) !void
+    pub fn limit(q: *TableQuery, n: u64) void
+    pub fn offset(q: *TableQuery, n: u64) void
+    pub fn compile(q: *const TableQuery, dialect: Dialect) !Compiled
+    pub fn compileDelete(q: *const TableQuery, dialect: Dialect) (error{OutOfMemory} || error{Unsupported})!Compiled
+    pub fn query(q: *const TableQuery, conn: Conn) !Rows
+    pub fn count(q: *const TableQuery, conn: Conn) !i64
+    pub fn exists(q: *const TableQuery, conn: Conn) !bool
+    pub fn delete(q: *const TableQuery, conn: Conn) !usize
+pub fn ModelQuery(comptime Model: type) type
+        pub fn init(gpa: std.mem.Allocator) Self
+        pub fn deinit(q: *Self) void
+        pub fn where(q: *Self, comptime field: Field, op: Op, value: FieldType(field)) !void
+        pub fn orWhere(q: *Self, comptime field: Field, op: Op, value: FieldType(field)) !void
+        pub fn whereIn(q: *Self, comptime field: Field, values: []const NonNullFieldType(field)) !void
+        pub fn whereNull(q: *Self, comptime field: Field) !void
+        pub fn whereNotNull(q: *Self, comptime field: Field) !void
+        pub fn orderBy(q: *Self, comptime field: Field, dir: Order) !void
+        pub fn whereSearch(q: *Self, comptime field: Field, query: []const u8, options: search.Options) !void
+        pub fn orderByRank(q: *Self, comptime field: Field, query: []const u8, options: search.RankOptions) !void
+        pub fn limit(q: *Self, n: u64) void
+        pub fn offset(q: *Self, n: u64) void
+        pub fn compile(q: *Self, dialect: Dialect) !Compiled
+        pub fn count(q: *const Self, conn: Conn) !i64
+        pub fn exists(q: *const Self, conn: Conn) !bool
+        pub fn delete(q: *const Self, conn: Conn) !usize
+        pub fn all(q: *Self, conn: Conn, alloc: std.mem.Allocator) !@import("mapper.zig").List(Model)
+        pub fn first(q: *Self, conn: Conn, alloc: std.mem.Allocator) !?@import("mapper.zig").Result(Model)
+# src/db/mapper.zig
+pub fn Result(comptime T: type) type
+        pub fn deinit(r: *@This(), gpa: std.mem.Allocator) void
+pub fn List(comptime T: type) type
+        pub fn deinit(list: *@This(), gpa: std.mem.Allocator) void
+pub fn pkName(comptime Model: type) []const u8
+pub fn PkType(comptime Model: type) type
+pub fn freeModel(comptime Model: type, gpa: std.mem.Allocator, value: Model) void
+pub fn hydrate(comptime Model: type, rows: *const Rows, alloc: std.mem.Allocator) !Model
+pub fn hydrateAt(comptime Model: type, rows: *const Rows, offset: usize, alloc: std.mem.Allocator) !Model
+pub fn find(comptime Model: type, conn: Conn, alloc: std.mem.Allocator, id: PkType(Model)) !?Result(Model)
+pub fn insert(comptime Model: type, conn: Conn, value: Model) !PkType(Model)
+pub fn update(comptime Model: type, conn: Conn, value: Model) !bool
+pub fn delete(comptime Model: type, conn: Conn, id: PkType(Model)) !bool
+pub fn collect(comptime Model: type, rows: *Rows, alloc: std.mem.Allocator) !List(Model)
+# src/db/tracker.zig
+pub const WarningFn = *const fn (sql: []const u8, count: usize) void;
+pub const Options = struct
+pub const Tracker = struct
+    pub fn init(gpa: std.mem.Allocator, inner: Conn, options: Options) Tracker
+    pub fn deinit(tr: *Tracker) void
+    pub fn reset(tr: *Tracker) void
+    pub fn logWarning(sql: []const u8, count: usize) void
+    pub fn conn(tr: *Tracker) Conn
+    pub fn expectQueryCount(tr: *const Tracker, expected: usize) !void
+    pub fn expectNoRepeatedQueries(tr: *const Tracker, max_per_shape: usize) !void
+# src/db/relations.zig
+pub const Kind = enum { belongs_to, has_many, many_to_many };
+pub fn BelongsTo(comptime Target: type, comptime fk_field: anytype) type
+        pub const kind: Kind = .belongs_to;
+        pub const Child = Target;
+        pub const fk_name: []const u8 = @tagName(fk_field);
+pub fn HasMany(comptime Target: type, comptime fk_field: anytype) type
+        pub const kind: Kind = .has_many;
+        pub const Child = Target;
+        pub const fk_name: []const u8 = @tagName(fk_field);
+pub fn ManyToMany(comptime Target: type, comptime pivot_table: []const u8, comptime parent_col: []const u8, comptime target_col: []const u8) type
+        pub const kind: Kind = .many_to_many;
+        pub const Child = Target;
+        pub const pivot: []const u8 = pivot_table;
+        pub const parent_key_col: []const u8 = parent_col;
+        pub const target_key_col: []const u8 = target_col;
+pub fn BelongsToMap(comptime Parent: type, comptime Rel: type) type
+        pub fn get(self: *const Self, parent: Parent) ?*const Target
+        pub fn deinit(self: *Self, gpa: std.mem.Allocator) void
+pub fn ManyMap(comptime Parent: type, comptime Rel: type) type
+        pub fn get(self: *const Self, parent: Parent) []const Target
+        pub fn deinit(self: *Self, gpa: std.mem.Allocator) void
+pub fn LoadResult(comptime ParentsSlice: type, comptime rel_name: anytype) type
+pub fn load(conn: Conn, alloc: std.mem.Allocator, parents: anytype, comptime rel_name: anytype) !LoadResult(@TypeOf(parents), rel_name)
+# src/db/testing.zig
+pub const Sandbox = struct
+    pub fn begin(inner: Conn) root.Error!Sandbox
+    pub fn conn(sb: *Sandbox) Conn
+    pub fn deinit(sb: *Sandbox) void
+# src/db/factory.zig
+pub fn Factory(comptime Model: type, comptime defaults_fn: fn (std.mem.Allocator, u64) std.mem.Allocator.Error!Model) type
+        pub fn init() Self
+        pub fn nextSeq(f: *Self) u64
+        pub fn make(f: *Self, alloc: std.mem.Allocator, overrides: anytype) std.mem.Allocator.Error!mapper.Result(Model)
+        pub fn create(f: *Self, conn: Conn, alloc: std.mem.Allocator, overrides: anytype) !mapper.Result(Model)
+        pub fn createMany(f: *Self, conn: Conn, alloc: std.mem.Allocator, count: usize, overrides: anytype) !mapper.List(Model)
+# src/events/root.zig
+pub const Options = struct
+pub fn Bus(comptime Event: type) type
+        pub const Listener = struct
+            pub fn sync(target: anytype, mode: Options) Listener
+            pub fn queued(comptime Jobs: type, comptime Job: type, backend: anytype, opt: queue.Options) Listener
+        pub fn emit(self: Self, value: Event, transaction: ?*Transaction) !void
+        pub fn emitCorrelated(self: Self, value: Event, transaction: ?*Transaction, correlation_id: Bytes) !void
+pub fn Fake(comptime Event: type) type
+        pub fn init(gpa: Allocator, capacity: usize) Self
+        pub fn deinit(f: *Self) void
+        pub fn listener(f: *Self, mode: Options) Bus(Event).Listener
+        pub fn handle(f: *Self, value: Event) !void
+        pub fn count(f: *const Self) usize
+        pub fn countWhere(f: *const Self, context: anytype, pred: anytype) !usize
+        pub fn expectEmitted(f: *const Self, expected: usize) !void
+        pub fn expectNotEmitted(f: *const Self) !void
+pub const Outcome = struct { failures: usize = 0, first_error: ?anyerror = null };
+pub const Transaction = struct
+    pub const Limits = struct { max_callbacks: usize = 128, max_bytes: usize = 1024 * 1024 };
+    pub fn begin(conn: db.Conn, gpa: Allocator, limits: Limits) !Transaction
+    pub fn deinit(self: *Transaction) void
+    pub fn nest(self: *Transaction) !void
+    pub fn rollbackNested(self: *Transaction) !void
+    pub fn releaseNested(self: *Transaction) !void
+    pub fn rollback(self: *Transaction) !void
+    pub fn commit(self: *Transaction) !Outcome
+pub const Outbox = struct
+    pub fn init(store: queue.Sql, destination: Bytes) !Outbox
+    pub fn push(o: *Outbox, msg: queue.Message, opt: queue.Options) !void
+    pub fn backlog(o: *const Outbox) !usize
+    pub fn relay(o: *Outbox, destination: anytype, opt: queue.Options, lease_ms: u32) !bool
+# src/feed/root.zig
+pub const Feed = struct
+pub const Entry = struct
+pub fn write(out: *std.Io.Writer, f: Feed, entries: []const Entry) !void
+pub fn send(ctx: *bazig.Context, f: Feed, entries: []const Entry) !void
+pub fn escape(out: *std.Io.Writer, text: []const u8) !void
+# src/i18n/root.zig
+pub const tags = @import("tags.zig");
+pub const plural = @import("plural.zig");
+pub const Format = @import("format.zig").Format;
+pub const Formatted = @import("format.zig").Formatted;
+pub const Form = struct { exact: ?u64 = null, category: plural.Category = .other, text: []const u8 };
+pub const Entry = union(enum) { none, text: []const u8, plural: []const Form };
+pub const Catalog = struct
+pub const max_args = 8;
+pub const max_chain = 8;
+pub const Value = union(enum) { text: []const u8, int: i64, formatted: Formatted };
+pub const Arg = struct { name: []const u8, value: Value };
+pub const Message = struct
+    pub fn format(m: Message, out: *Writer) Writer.Error!void
+    pub fn writeEscaped(m: Message, out: *Writer) Writer.Error!void
+pub fn value(v: anytype) Value
+pub fn Translator(comptime catalog: Catalog) type
+        pub const Locale = struct
+            pub fn tag(l: Locale) []const u8
+            pub fn direction(l: Locale) tags.Direction
+        pub fn default(_: *const Self) Locale
+        pub fn locale(self: *const Self, text: []const u8) ?Locale
+        pub fn resolve(self: *const Self, text: []const u8) Locale
+        pub fn negotiate(self: *const Self, header: []const u8) ?Locale
+        pub const Sources = struct
+        pub fn select(self: *const Self, ctx: *const bazig.Context, sources: Sources) Locale
+        pub fn t(self: *const Self, l: Locale, comptime key: []const u8, args: anytype) Message
+        pub fn lookup(self: *const Self, l: Locale, key: []const u8, args: []const Arg) error{ MissingKey, MissingPlaceholder, InvalidCount }!Message
+        pub fn rule(self: *const Self, language: []const u8) plural.Rule
+        pub fn conventions(self: *const Self, l: Locale) Format
+        pub fn number(self: *const Self, l: Locale, v: i64, decimals: u8) Formatted
+        pub fn currency(self: *const Self, l: Locale, minor: i64, code: *const [3]u8) Formatted
+        pub fn date(self: *const Self, l: Locale, year: u16, month: u8, day: u8) Formatted
+        pub fn time(self: *const Self, l: Locale, hour: u8, minute: u8) Formatted
+        pub fn bind(self: *const Self, l: Locale) Bound
+        pub const Bound = struct
+            pub fn text(b: Bound, comptime key: []const u8) Message
+            pub fn count(b: Bound, comptime key: []const u8, n: anytype) Message
+            pub fn arg(b: Bound, comptime key: []const u8, comptime name: []const u8, v: anytype) Message
+            pub fn lang(b: Bound) []const u8
+            pub fn dir(b: Bound) []const u8
+            pub fn number(b: Bound, v: anytype, decimals: u8) Formatted
+            pub fn currency(b: Bound, minor: anytype, code: *const [3]u8) Formatted
+        pub fn problem(self: *const Self, l: Locale, comptime T: type, p: bazig.Problem) Message
+        pub fn describe(self: *const Self, l: Locale, field: []const u8, code: []const u8, limit: Limits) Message
+        pub fn read(self: *const Self, ctx: *bazig.Context, l: Locale, comptime T: type) !?T
+pub const Limits = bazig.validation.Limits;
+pub const limits = bazig.validation.limits;
+# src/i18n/tags.zig
+pub const max_len = 35;
+pub const Tag = struct
+    pub fn slice(tag: *const Tag) []const u8
+pub fn canonical(input: []const u8) ?Tag
+pub fn parent(tag: []const u8) ?[]const u8
+pub fn language(tag: []const u8) []const u8
+pub const Direction = enum
+    pub fn slice(d: Direction) []const u8
+pub fn direction(tag: []const u8) Direction
+pub const Range = struct { tag: Tag, q: u16 };
+pub fn acceptLanguage(header: []const u8, out: []Range) []Range
+# src/i18n/plural.zig
+pub const Category = enum { zero, one, two, few, many, other };
+pub const Rule = *const fn (n: u64) Category;
+pub fn rule(lang: []const u8) Rule
+# src/i18n/format.zig
+pub const Format = struct
+pub const builtin = [_]struct { []const u8, Format }
+pub const Formatted = struct
+    pub fn format(f: Formatted, out: *Writer) Writer.Error!void
+    pub fn writeEscaped(f: Formatted, out: *Writer) Writer.Error!void
+# src/inertia/root.zig
+pub const flash_cookie_name = "bazig_flash";
+pub const Flash = struct
+pub const FieldError = struct
+pub const ErrorBag = struct
+pub const Consumed = struct
+pub fn isInertia(ctx: *const bazig.Context) bool
+pub fn requestVersion(ctx: *const bazig.Context) ?[]const u8
+pub fn partialComponent(ctx: *const bazig.Context) ?[]const u8
+pub fn partialOnly(ctx: *const bazig.Context) ?[]const u8
+pub fn partialExcept(ctx: *const bazig.Context) ?[]const u8
+pub fn errorBag(ctx: *const bazig.Context) ?[]const u8
+pub fn wants(ctx: *const bazig.Context, component: []const u8, key: []const u8) bool
+pub fn assetVersion(bytes: []const u8, out: *[16]u8) []const u8
+pub fn writeRootElement(out: *std.Io.Writer, id: []const u8, page_json: []const u8) !void
+pub fn location(ctx: *bazig.Context, url: []const u8) !void
+pub const FlashStore = struct
+    pub fn init(gpa: Allocator) FlashStore
+    pub fn deinit(self: *FlashStore) void
+    pub fn putFlash(self: *FlashStore, ctx: *bazig.Context, flash: Flash) !void
+    pub fn putErrors(self: *FlashStore, ctx: *bazig.Context, errors: []const FieldError) !void
+    pub fn put(self: *FlashStore, ctx: *bazig.Context, flash: Flash, errors: []const FieldError) !void
+    pub fn take(self: *FlashStore, ctx: *bazig.Context) !Consumed
+pub const Adapter = struct
+    pub fn RenderOptions(comptime Shared: type) type
+    pub fn render(
+# src/mail/root.zig
+pub const Smtp = @import("smtp.zig");
+pub const Faulty = @import("faulty.zig");
+pub const escape = bazig.escape;
+pub const Address = struct { email: Bytes, name: ?Bytes = null };
+pub const Attachment = struct
+pub const Limits = struct
+pub const Message = struct
+    pub fn recipients(m: Message) usize
+    pub fn validate(m: Message, l: Limits) !void
+pub const Transport = struct
+    pub fn send(t: Transport, gpa: Allocator, io: Io, msg: *const Message) anyerror!void
+    pub fn of(comptime T: type, self: *T) Transport
+pub const Encode = struct
+pub fn write(io: Io, w: *Writer, msg: Message, opt: Encode) !void
+pub const Envelope = struct
+pub const Layout = struct
+    pub const Fn = *const fn (w: *Writer, subject: Bytes, body: Bytes) Writer.Error!void;
+pub const Mailer = struct
+    pub fn send(m: *const Mailer, gpa: Allocator, io: Io, mailable: anytype, env: Envelope) !void
+    pub fn queue(m: *const Mailer, comptime Jobs: type, backend: anytype, mailable: anytype, env: Envelope, opt: jobs.Options) !void
+    pub fn render(m: *const Mailer, a: Allocator, mailable: anytype, env: Envelope) !Message
+pub fn Job(comptime M: type) type
+        pub const id = M.id;
+        pub const version = if (@hasDecl(M, "version")) M.version else 1;
+        pub const Payload = struct
+        pub fn handle(ctx: *jobs.Context, p: Payload) !void
+pub const Fake = struct
+    pub fn init(gpa: Allocator, opt: struct { capacity: usize = 1024 }) Fake
+    pub fn deinit(f: *Fake) void
+    pub fn transport(f: *Fake) Transport
+    pub fn send(f: *Fake, _: Allocator, _: Io, msg: *const Message) !void
+    pub fn count(f: *const Fake, comptime M: type) usize
+    pub fn countWhere(f: *const Fake, comptime M: type, context: anytype, pred: anytype) usize
+    pub fn expectSent(f: *const Fake, comptime M: type, expected: usize) !void
+    pub fn expectNotSent(f: *const Fake, comptime M: type) !void
+    pub fn expectSentTo(f: *const Fake, comptime M: type, email: Bytes) !void
+    pub fn find(f: *const Fake, comptime M: type, email: Bytes) ?*const Message
+pub const Log = struct
+    pub fn transport(l: *Log) Transport
+    pub fn send(l: *Log, _: Allocator, _: Io, msg: *const Message) !void
+pub const File = struct
+    pub fn transport(f: *File) Transport
+    pub fn send(f: *File, _: Allocator, io: Io, msg: *const Message) !void
+# src/mail/smtp.zig
+pub const Security = enum
+pub fn transport(s: *Smtp) mail.Transport
+pub fn send(s: *Smtp, gpa: Allocator, io: Io, msg: *const mail.Message) !void
+# src/mail/faulty.zig
+pub fn transport(self: *Faulty) mail.Transport
+pub fn send(self: *Faulty, gpa: std.mem.Allocator, io: std.Io, msg: *const mail.Message) !void
+# src/mysql/root.zig
+pub const auth = @import("auth.zig");
+pub const SslMode = bazig_db.SslMode;
+pub const Config = struct
+    pub fn parseUrl(gpa: std.mem.Allocator, url: []const u8) !Config
+    pub fn clone(cfg: Config, gpa: std.mem.Allocator) !Config
+    pub fn deinit(cfg: *Config, gpa: std.mem.Allocator) void
+pub const Connection = struct
+    pub fn connect(gpa: std.mem.Allocator, io: Io, config: Config) !Connection
+    pub fn close(conn: *Connection) void
+    pub fn db(conn: Connection) bazig_db.Conn
+    pub fn inTransaction(conn: Connection) bool
+    pub fn changes(conn: Connection) usize
+    pub fn lastInsertRowId(conn: Connection) i64
+    pub fn errorMessage(conn: Connection) []const u8
+    pub const Config = @import("root.zig").Config;
+    pub const Connection = @import("root.zig").Connection;
+    pub fn open(gpa: std.mem.Allocator, io: Io, cfg: @This().Config) !@This().Connection
+    pub fn close(conn: *@This().Connection) void
+    pub fn reset(conn: *@This().Connection) bool
+    pub fn deinitConfig(gpa: std.mem.Allocator, cfg: *@This().Config) void
+pub const Pool = struct
+    pub fn init(gpa: std.mem.Allocator, io: Io, config: Config, options: bazig_db.PoolOptions) !Pool
+    pub fn deinit(pool: *Pool) void
+    pub fn acquire(pool: *Pool) !Connection
+    pub fn release(pool: *Pool, conn: Connection) void
+# src/mysql/auth.zig
+pub fn cachingSha2Scramble(password: []const u8, salt: []const u8) [32]u8
+pub fn nativePasswordScramble(password: []const u8, salt: []const u8) [20]u8
+pub fn encryptPasswordPem(io: std.Io, pem: []const u8, password: []const u8, salt: []const u8, out: []u8) ![]const u8
+# src/notifications/root.zig
+pub const Inbox = @import("inbox.zig");
+pub const Webhooks = @import("webhooks.zig");
+pub const Identity = @import("identity.zig");
+pub const Faulty = @import("faulty.zig");
+pub const Recipient = struct
+pub const Delivery = struct
+pub const Channel = struct
+    pub fn of(name: Bytes, comptime T: type, self: *T) Channel
+pub const Dispatcher = struct
+    pub fn send(d: *const Dispatcher, gpa: Allocator, io: Io, r: Recipient, notification: anytype) !void
+    pub fn queue(d: *const Dispatcher, comptime Jobs: type, backend: anytype, io: Io, r: Recipient, notification: anytype, opt: jobs.Options) !void
+    pub fn deliver(d: *const Dispatcher, gpa: Allocator, io: Io, r: Recipient, notification: anytype, name: Bytes, id: Bytes) !void
+pub const Fake = struct
+    pub const Record = struct { kind: []u8, recipient_id: i64, data: []u8 };
+    pub fn init(gpa: Allocator, name: Bytes, capacity: usize) Fake
+    pub fn deinit(f: *Fake) void
+    pub fn channel(f: *Fake) Channel
+    pub fn send(f: *Fake, _: Allocator, _: Io, d: *const Delivery) !void
+    pub fn count(f: *const Fake, comptime N: type) usize
+    pub fn countWhere(f: *const Fake, comptime N: type, context: anytype, pred: anytype) !usize
+    pub fn expectSent(f: *const Fake, comptime N: type, expected: usize) !void
+    pub fn expectNotSent(f: *const Fake, comptime N: type) !void
+    pub fn expectSentTo(f: *const Fake, comptime N: type, recipient_id: i64) !void
+pub fn Job(comptime N: type) type
+        pub const id = N.id;
+        pub const version = if (@hasDecl(N, "version")) N.version else 1;
+        pub const Payload = struct { notification: N, recipient: Recipient, channel: Bytes, delivery: Bytes };
+        pub fn handle(ctx: *jobs.Context, p: Payload) !void
+# src/notifications/inbox.zig
+pub const schema: db.Migration = .{ .id = "0004_bazig_notifications", .kind = .{ .schema = .{ .up = up, .down = down } } };
+pub const deliveries_schema: db.Migration = .{ .id = "0006_bazig_notification_deliveries", .kind = .{ .schema = .{ .up = deliveriesUp, .down = deliveriesDown } } };
+pub fn channel(i: *Inbox) root.Channel
+pub fn send(i: *Inbox, _: Allocator, _: Io, d: *const root.Delivery) !void
+pub const Query = struct
+pub const Item = struct { id: i64, kind: Bytes, data: Bytes, created_ms: i64, read_ms: ?i64 };
+pub const Page = struct
+    pub fn deinit(p: *Page) void
+pub fn list(i: Inbox, gpa: Allocator, owner: i64, q: Query) !Page
+pub fn unread(i: Inbox, owner: i64) !usize
+pub fn markRead(i: Inbox, owner: i64, id: i64) !bool
+pub fn markAllRead(i: Inbox, owner: i64) !usize
+pub fn delete(i: Inbox, owner: i64, id: i64) !bool
+pub const Retention = struct
+pub fn prune(i: Inbox, r: Retention) !usize
+# src/notifications/webhooks.zig
+pub fn channel(w: *Webhooks) root.Channel
+pub fn send(w: *Webhooks, gpa: Allocator, io: Io, d: *const root.Delivery) !void
+# src/notifications/identity.zig
+pub fn localized(self: *const Identity, tag: Bytes) Identity
+pub fn notifier(self: *Identity) auth.Notifier
+pub const Translations = struct
+    pub fn of(lang: anytype, app_name: Bytes) Translations
+pub const Mail = struct
+    pub const id = "auth.identity";
+    pub fn subject(m: Mail, w: *Writer) Writer.Error!void
+    pub fn text(m: Mail, w: *Writer) Writer.Error!void
+    pub fn html(m: Mail, w: *Writer) Writer.Error!void
+pub fn parseKey(hex: Bytes) ![32]u8
+pub const Durable = struct
+    pub fn of(comptime B: type, backend: *B, key: [32]u8) Durable
+pub const Job = struct
+    pub const id = "auth.identity.sealed";
+    pub const version = 1;
+    pub const Payload = struct { purpose: auth.Purpose, email: Bytes, sealed: Bytes, locale: ?Bytes = null };
+    pub fn handle(ctx: *jobs.Context, p: Payload) !void
+pub fn Pooled(comptime Pool: type) type
+        pub fn push(self: *@This(), msg: jobs.Message, opt: jobs.Options) !void
+# src/notifications/faulty.zig
+pub fn channel(self: *Faulty) root.Channel
+pub fn send(self: *Faulty, gpa: std.mem.Allocator, io: std.Io, d: *const root.Delivery) !void
+# src/openapi/root.zig
+pub const version = "3.1.1";
+pub const Info = struct
+pub const Error = Writer.Error || error{ OutOfMemory, InvalidJson };
+pub fn write(gpa: Allocator, out: *Writer, comptime info: Info, comptime contracts: anytype) Error!void
+pub const writeClient = @import("client.zig").write;
+pub const diff = @import("diff.zig").diff;
+pub const DiffError = @import("diff.zig").Error;
+pub const Exposure = enum
+pub const Serve = struct
+pub fn serve(app: *bazig.Application, comptime info: Info, comptime contracts: anytype, options: Serve) !bool
+pub fn pathOf(comptime path: []const u8) []const u8
+pub const Plan = struct
+    pub fn of(comptime contracts: anytype) Plan
+pub const Payload = enum { none, json, problem, binary, legacy };
+pub fn payload(comptime P: type) Payload
+pub const Reply = struct { code: u16, P: type };
+pub fn replies(comptime spec: contract.Spec) []const Reply
+        pub const legacy_schema = if (code == 400 or code == 415) "ErrorCode" else "ValidationProblem";
+# src/openapi/client.zig
+pub fn write(out: *Writer, comptime contracts: anytype) Writer.Error!void
+# src/openapi/diff.zig
+pub const Error = Writer.Error || error{ OutOfMemory, InvalidDocument };
+pub fn diff(arena: Allocator, old_text: []const u8, new_text: []const u8, out: *Writer) Error!usize
+# src/postgres/root.zig
+pub const scram = @import("scram.zig");
+pub const SslMode = bazig_db.SslMode;
+pub const Config = struct
+    pub fn parseUrl(gpa: std.mem.Allocator, url: []const u8) !Config
+    pub fn clone(cfg: Config, gpa: std.mem.Allocator) !Config
+    pub fn deinit(cfg: *Config, gpa: std.mem.Allocator) void
+pub const Connection = struct
+    pub fn connect(gpa: std.mem.Allocator, io: Io, config: Config) !Connection
+    pub fn close(conn: *Connection) void
+    pub fn db(conn: Connection) bazig_db.Conn
+    pub fn inTransaction(conn: Connection) bool
+    pub fn changes(conn: Connection) usize
+    pub fn errorMessage(conn: Connection) []const u8
+    pub const Config = @import("root.zig").Config;
+    pub const Connection = @import("root.zig").Connection;
+    pub fn open(gpa: std.mem.Allocator, io: Io, cfg: @This().Config) !@This().Connection
+    pub fn close(conn: *@This().Connection) void
+    pub fn reset(conn: *@This().Connection) bool
+    pub fn deinitConfig(gpa: std.mem.Allocator, cfg: *@This().Config) void
+pub const Pool = struct
+    pub fn init(gpa: std.mem.Allocator, io: Io, config: Config, options: bazig_db.PoolOptions) !Pool
+    pub fn deinit(pool: *Pool) void
+    pub fn acquire(pool: *Pool) !Connection
+    pub fn release(pool: *Pool, conn: Connection) void
+# src/postgres/scram.zig
+pub const Client = struct
+    pub fn init(io: std.Io) Client
+    pub fn initWithNonce(nonce: []const u8) Client
+    pub fn firstMessage(c: *Client, user: []const u8, out: []u8) ![]const u8
+    pub fn step(c: *Client, password: []const u8, server_first: []const u8, out: []u8) ![]const u8
+    pub fn verifyServerFinal(c: *const Client, server_final: []const u8) !void
+# src/queue/root.zig
+pub const Options = struct
+    pub fn validate(o: Options) !void
+pub fn validName(s: Bytes) bool
+pub const Message = struct { id: Bytes, version: u16, bytes: Bytes };
+pub const Context = struct
+    pub fn state(ctx: *Context, comptime T: type) *T
+pub const Json = struct
+    pub fn encode(a: Allocator, value: anytype) ![]u8
+    pub fn decode(comptime T: type, a: Allocator, bytes: Bytes) !T
+pub fn Registry(comptime jobs: anytype) type
+        pub fn dispatch(backend: anytype, comptime Job: type, payload: Job.Payload, opt: Options) !void
+        pub fn sync(ctx: *Context, comptime Job: type, payload: Job.Payload) !void
+        pub fn run(ctx: *Context, msg: Message) !void
+pub const Fake = struct
+    pub const Item = struct { message: Message, options: Options, owned: []u8 };
+    pub fn init(gpa: Allocator, capacity: usize, max_bytes: usize) Fake
+    pub fn deinit(f: *Fake) void
+    pub fn push(f: *Fake, msg: Message, opt: Options) !void
+    pub fn count(f: *const Fake, comptime Job: type, name: Bytes) usize
+    pub fn countWhere(f: *const Fake, comptime Job: type, name: ?Bytes, context: anytype, pred: anytype) !usize
+    pub fn expectPushed(f: *const Fake, comptime Job: type, name: ?Bytes, expected: usize) !void
+    pub fn expectNotPushed(f: *const Fake, comptime Job: type) !void
+pub const Sql = @import("sql.zig");
+pub const workers = @import("workers.zig");
+pub const Worker = workers.Worker;
+pub const Flow = @import("flow.zig");
+# src/queue/sql.zig
+pub const schema: db.Migration = .{ .id = "0002_bazig_queue", .kind = .{ .schema = .{ .up = up, .down = down } } };
+pub fn statement(q: Sql, comptime sql: Bytes) Bytes
+pub fn exec(q: Sql, comptime sql: Bytes, params: []const db.Value) !usize
+pub fn push(q: Sql, msg: queue.Message, opt: queue.Options) !void
+pub fn pending(q: Sql, name: Bytes) !usize
+pub fn failed(q: Sql, name: Bytes) !usize
+pub const Lease = struct
+    pub fn correlationId(l: *const Lease) Bytes
+    pub fn deinit(l: *Lease) void
+pub fn reserve(q: Sql, name: Bytes, lease_ms: u32) !?Lease
+pub fn ack(q: Sql, item: *const Lease) !void
+pub const Failure = enum { retry, permanent, quarantine };
+pub fn fail(q: Sql, item: *const Lease, reason: Failure, code: Bytes) !void
+pub fn retry(q: Sql, id: i64) !void
+pub fn forget(q: Sql, id: i64) !void
+pub fn beginEffect(q: Sql, key: Bytes) !bool
+pub const FailedJob = struct
+    pub fn deinit(info: *FailedJob) void
+pub fn inspect(q: Sql, id: i64) !FailedJob
+pub fn retryAll(q: Sql, name: Bytes) !usize
+pub fn prune(q: Sql, before_ms: i64) !usize
+pub fn oldestAgeMs(q: Sql, name: Bytes) !i64
+# src/queue/workers.zig
+pub const schema: db.Migration = .{ .id = "0003_bazig_workers", .kind = .{ .schema = .{ .up = up, .down = down } } };
+pub const Stats = struct
+pub fn restart(q: Sql) !void
+pub fn status(q: Sql, name: Bytes) !?Stats
+pub const Health = struct
+    pub fn health(self: *Health, _: Io, detail: *Io.Writer) !services.health.State
+pub const Lane = struct { name: Bytes, weight: u16 = 1 };
+pub const Config = struct
+    pub fn validate(c: Config) !void
+pub const JobLog = struct
+    pub fn stderr(record: JobLog) void
+pub const Run = struct
+pub fn Worker(comptime Jobs: type) type
+        pub fn init(q: Sql, state: ?*anyopaque, config: Config) !Self
+        pub fn deinit(self: *Self) void
+        pub fn stop(self: *Self) void
+        pub fn once(self: *Self) !bool
+        pub fn command(self: *Self, args: []const Bytes, out: *Io.Writer) !void
+        pub fn runAll(all: []const *Self, opt: Run) !void
+        pub fn run(self: *Self, opt: Run) !void
+pub const Middleware = struct
+    pub fn init(instance: anytype) Middleware
+    pub fn enter(m: Middleware, ctx: *queue.Context, msg: queue.Message) !bool
+    pub fn leave(m: Middleware, ctx: *queue.Context, msg: queue.Message, err: ?anyerror) void
+pub fn refreshDepth(registry: *bazig.metrics.Registry, q: Sql, queues: []const []const u8) void
+pub const Gate = struct
+    pub fn middleware(g: *Gate) Middleware
+    pub fn enter(g: *Gate, ctx: *queue.Context, _: queue.Message) !bool
+    pub fn leave(g: *Gate, ctx: *queue.Context, _: queue.Message, err: ?anyerror) void
+# src/queue/flow.zig
+pub const Id = [32]u8;
+pub const Kind = enum { chain, batch };
+pub const Member = struct { id: Id, step: i64 };
+pub const Progress = struct { chain: bool, total: i64, completed: i64, failed: i64, canceled: bool };
+pub const schema: db.Migration = .{ .id = "0004_bazig_flows", .kind = .{ .schema = .{ .up = up, .down = down } } };
+pub fn start(f: Flow, kind: Kind, name: Bytes, messages: []const queue.Message, callback: ?queue.Message) !Id
+pub fn progress(f: Flow, id: Id) !Progress
+pub fn cancel(f: Flow, id: Id) !void
+pub fn complete(f: Flow, member: Member, success: bool) !void
+# src/redis/root.zig
+pub const Limits = struct
+    pub fn validate(l: Limits) !void
+pub const Command = []const Bytes;
+pub const Value = union(enum)
+pub const Reply = struct
+    pub fn deinit(reply: *Reply) void
+pub fn writeCommand(w: *Io.Writer, cmd: Command, l: Limits) !void
+pub fn parse(gpa: Allocator, r: *Io.Reader, l: Limits) !Reply
+pub const Config = struct
+    pub fn validate(c: Config) !void
+pub const Pool = db.Pool(@This());
+pub fn open(gpa: Allocator, io: Io, cfg: Config) !Connection
+pub fn close(c: *Connection) void
+pub fn reset(c: *Connection) bool
+pub const Connection = struct
+    pub fn command(c: *Connection, gpa: Allocator, cmd: Command) !Reply
+    pub fn pipeline(c: *Connection, gpa: Allocator, cmds: []const Command) !Reply
+    pub fn transaction(c: *Connection, gpa: Allocator, cmds: []const Command) !Reply
+    pub fn eval(c: *Connection, gpa: Allocator, script: Bytes, keys: Command, args: Command) !Reply
+    pub fn get(c: *Connection, gpa: Allocator, key: Bytes) !?[]u8
+    pub fn set(c: *Connection, key: Bytes, value: Bytes, ttl_ms: ?u63) !void
+pub const Message = struct
+    pub fn deinit(m: *Message) void
+pub const Subscriber = struct
+    pub fn open(gpa: Allocator, io: Io, cfg: Config, channels: []const Bytes) !Subscriber
+    pub fn next(s: *Subscriber, gpa: Allocator) !Message
+    pub fn deinit(s: *Subscriber) void
+pub const Store = @import("store.zig");
+# src/redis/store.zig
+pub fn init(pool: *redis.Pool, prefix: Bytes) !Store
+pub fn put(self: Store, key: Bytes, value: Bytes, opt: cache.Options) !void
+pub fn forever(self: Store, key: Bytes, value: Bytes) !void
+pub fn add(self: Store, key: Bytes, value: Bytes, opt: cache.Options) !bool
+pub fn get(self: Store, a: Allocator, key: Bytes) !?[]u8
+pub fn pull(self: Store, a: Allocator, key: Bytes) !?[]u8
+pub fn has(self: Store, key: Bytes) !bool
+pub fn forget(self: Store, key: Bytes) !bool
+pub fn flushTag(_: Store, _: Bytes) !usize
+pub fn increment(self: Store, key: Bytes, amount: u63) !i64
+pub fn decrement(self: Store, key: Bytes, amount: u63) !i64
+pub fn getMany(self: Store, gpa: Allocator, keys: []const Bytes) !cache.Batch
+pub fn putMany(self: Store, items: []const cache.Pair, opt: cache.Options) !void
+pub fn locks(self: Store) Locks
+pub const Locks = struct
+    pub const Owner = [16]u8;
+    pub fn acquire(self: Locks, key: Bytes, ms: u32, wait_ms: u32) !Owner
+    pub fn tryAcquire(self: Locks, key: Bytes, ms: u32) !?Owner
+    pub fn renew(self: Locks, key: Bytes, owner: Owner, ms: u32) !void
+    pub fn release(self: Locks, key: Bytes, owner: Owner) !void
+pub fn remember(self: Store, gpa: Allocator, key: Bytes, opt: cache.Remember, loader: cache.Loader) ![]u8
+# src/scheduler/root.zig
+pub const time = @import("time.zig");
+pub const Zone = time.Zone;
+pub const Dst = time.Dst;
+pub const Rule = time.Rule;
+pub const Cron = cron.Cron;
+pub const Every = cron.Every;
+pub const Schedule = cron.Schedule;
+pub const schema: db.Migration = .{ .id = "0005_bazig_scheduler", .kind = .{ .schema = .{ .up = up, .down = down } } };
+pub const Queue = struct
+    pub fn of(backend: anytype) Queue
+pub const Context = struct
+    pub fn state(ctx: *Context, comptime T: type) *T
+pub const Callback = *const fn (*Context) anyerror!void;
+pub const Action = union(enum)
+    pub fn dispatch(comptime Jobs: type, comptime Backend: type, comptime Job: type, comptime payload: Job.Payload, comptime options: queue.Options) Action
+pub const Missed = union(enum) { skip, run_once, catch_up: u8 };
+pub const Task = struct
+pub const Config = struct
+pub const TaskLog = struct
+    pub fn stderr(record: TaskLog) void
+pub const Report = struct { ran: u32 = 0, failed: u32 = 0, missed: u64 = 0, skipped: u32 = 0 };
+pub const RunStatus = enum { none, running, ok, failed, timeout, overlap, canceled };
+pub const Status = struct
+    pub fn lastError(s: *const Status) Bytes
+pub const Engine = struct
+    pub fn init(gpa: Allocator, io: Io, conn: db.Conn, clock: services.Clock, tasks: []const Task, config: Config) !Engine
+    pub fn deinit(self: *Engine) void
+    pub fn stop(self: *Engine) void
+    pub fn tick(self: *Engine) !Report
+    pub const Run = struct { max_time_ms: ?u63 = null };
+    pub fn run(self: *Engine, opt: Run) !void
+    pub fn status(self: *Engine, name: Bytes) !?Status
+    pub fn health(self: *Engine, _: Io, detail: *Io.Writer) !services.health.State
+    pub fn command(self: *Engine, args: []const Bytes, out: *Io.Writer) !void
+# src/scheduler/time.zig
+pub const Civil = struct { year: i64, month: u8, day: u8 };
+pub fn daysFromCivil(year: i64, month: u8, day: u8) i64
+pub fn civilFromDays(days: i64) Civil
+pub fn weekday(days: i64) u8
+pub fn daysInMonth(year: i64, month: u8) u8
+pub fn writeIso(w: *std.Io.Writer, ms: i64) std.Io.Writer.Error!void
+pub const Rule = struct
+    pub const When = struct { month: u8, week: u8, day: u8, time: i32 = 7200 };
+    pub const Daylight = struct { offset: i32, start: When, end: When };
+    pub fn parse(s: Bytes) !Rule
+    pub fn offsetAt(r: Rule, t: i64) i32
+pub const Shift = struct { at: i64, offset: i32 };
+pub const Zone = struct
+    pub const utc: Zone = .{};
+    pub fn parse(gpa: Allocator, name: Bytes, tzif: Bytes) !Zone
+    pub fn load(gpa: Allocator, io: std.Io, dir: std.Io.Dir, name: Bytes) !Zone
+    pub fn deinit(z: *Zone, gpa: Allocator) void
+    pub fn offsetAt(z: *const Zone, t: i64) i32
+pub const Dst = struct
+pub fn resolve(z: *const Zone, w: i64, policy: Dst, out: *[2]i64) []i64
+# src/services/root.zig
+pub const Clock = @import("clock.zig").Clock;
+pub const FakeClock = @import("clock.zig").FakeClock;
+pub const Service = @import("registry.zig").Service;
+pub const Registry = @import("registry.zig").Registry;
+pub const health = @import("health.zig");
+pub const correlation = @import("correlation.zig");
+pub const redacted = @import("redact.zig").redacted;
+pub const Runtime = struct
+    pub fn init(gpa: std.mem.Allocator, io: std.Io) Runtime
+pub const Limits = struct
+    pub fn fromEnv(env: *const std.process.Environ.Map) !Limits
+    pub fn validate(cfg: Limits) !void
+pub const Execution = struct
+    pub fn init(gpa: std.mem.Allocator, limits: Limits) !Execution
+    pub fn allocator(self: *Execution) std.mem.Allocator
+    pub fn reset(self: *Execution) void
+    pub fn deinit(self: *Execution) void
+# src/services/clock.zig
+pub const Clock = union(enum)
+    pub fn system(io: std.Io) Clock
+    pub fn wallMs(self: Clock) i64
+    pub fn monotonicMs(self: Clock) i64
+pub const FakeClock = struct
+    pub fn init(wall: i64) FakeClock
+    pub fn clock(self: *const FakeClock) Clock
+    pub fn setWall(self: *FakeClock, wall: i64) void
+    pub fn advance(self: *FakeClock, ms: u63) !void
+# src/services/registry.zig
+pub fn Service(comptime T: type) type
+        pub const Value = T;
+pub fn Registry(comptime Layout: type) type
+        pub fn start(self: *Self, rt: Runtime, layout: Layout) !void
+        pub fn get(self: *Self, comptime key: Key) !*Value(@tagName(key))
+        pub fn named(self: *Self, comptime T: type, name: []const u8) !*T
+        pub fn default(self: *Self, comptime T: type) !*T
+        pub fn deinit(self: *Self) void
+# src/services/health.zig
+pub const State = enum { ok, degraded, down };
+pub const detail_bytes = 128;
+pub const max_checks = 32;
+pub const Check = struct
+    pub const Options = struct { critical: bool = true, timeout_ms: u32 = 2_000 };
+    pub fn of(name: Bytes, comptime T: type, self: *T, opt: Options) Check
+pub const Outcome = struct
+    pub fn detail(o: *const Outcome) Bytes
+pub const Report = struct
+    pub fn ready(r: Report) bool
+pub fn run(io: Io, clock: Clock, checks: []const Check, out: []Outcome) !Report
+pub const Disclosure = enum { status, checks, details };
+pub fn writeText(r: Report, out: *Io.Writer) !void
+pub fn writeJson(r: Report, out: *Io.Writer, show: Disclosure) !void
+pub fn command(io: Io, clock: Clock, checks: []const Check, args: []const Bytes, out: *Io.Writer) !void
+pub fn respond(ctx: anytype, r: Report, show: Disclosure) !void
+pub fn live(ctx: anytype) !void
+# src/services/correlation.zig
+pub const max_len = 64;
+pub fn valid(id: []const u8) bool
+pub fn generate(io: std.Io, buf: *[24]u8) []const u8
+# src/services/redact.zig
+pub fn redacted(value: anytype) Redacted(@TypeOf(value))
+pub fn Redacted(comptime T: type) type
+        pub fn format(self: @This(), w: *std.Io.Writer) std.Io.Writer.Error!void
+# src/sqlite/root.zig
+pub const Value = bazig_db.Value;
+pub const Error = error{ Busy, OutOfMemory, Constraint, ValueTooLarge, Sqlite };
+pub const OpenOptions = struct
+pub const Connection = struct
+    pub fn open(path: [:0]const u8, options: OpenOptions) !Connection
+    pub fn close(conn: *Connection) void
+    pub fn begin(conn: Connection) !Transaction
+    pub fn inTransaction(conn: Connection) bool
+    pub fn changes(conn: Connection) usize
+    pub fn lastInsertRowId(conn: Connection) i64
+    pub fn errorMessage(conn: Connection) []const u8
+    pub fn exec(conn: Connection, sql: [:0]const u8, params: []const Value) !void
+    pub fn script(conn: Connection, sql: [:0]const u8) !void
+    pub fn query(conn: Connection, sql: [:0]const u8, params: []const Value) !Rows
+    pub fn db(conn: Connection) bazig_db.Conn
+pub const Rows = struct
+    pub fn deinit(rows: *Rows) void
+    pub fn next(rows: *Rows) !bool
+    pub fn isNull(rows: Rows, i: c_int) !bool
+    pub fn columnCount(rows: Rows) usize
+    pub fn columnName(rows: Rows, i: c_int) ![]const u8
+    pub fn boolean(rows: Rows, i: c_int) !bool
+    pub fn int(rows: Rows, i: c_int) !i64
+    pub fn real(rows: Rows, i: c_int) !f64
+    pub fn text(rows: Rows, i: c_int) ![]const u8
+    pub fn blob(rows: Rows, i: c_int) ![]const u8
+pub const Transaction = struct
+    pub fn commit(tx: *Transaction) !void
+    pub fn rollback(tx: *Transaction) !void
+    pub fn deinit(tx: *Transaction) void
+pub const Pool = @import("pool.zig");
+pub const Migration = @import("migrations.zig").Migration;
+pub const MigrateAction = @import("migrations.zig").Action;
+pub const migrate = @import("migrations.zig").run;
+pub const Seeder = @import("migrations.zig").Seeder;
+pub const Seed = @import("migrations.zig").Seed;
+pub const seed = @import("migrations.zig").seed;
+pub const auth = @import("auth.zig");
+pub const commands = @import("commands.zig");
+# src/sqlite/pool.zig
+pub const Options = struct
+pub fn init(gpa: std.mem.Allocator, io: Io, path: []const u8, options: Options) !Pool
+pub fn deinit(pool: *Pool) void
+pub fn acquire(pool: *Pool) !Connection
+pub fn release(pool: *Pool, conn: Connection) void
+pub fn discard(pool: *Pool, conn: Connection) void
+# src/sqlite/migrations.zig
+pub const Migration = struct
+pub const Action = enum
+pub fn run(conn: Connection, items: []const Migration, action: Action, out: *std.Io.Writer) !void
+pub const Seed = struct
+pub const Seeder = struct
+pub fn seed(conn: Connection, io: std.Io, gpa: std.mem.Allocator, seeders: []const Seeder, out: *std.Io.Writer) !void
+# src/sqlite/auth.zig
+pub const schema: db.Migration = .{ .id = "0001_identity", .up = @embedFile("identity.up.sql"), .down = @embedFile("identity.down.sql") };
+pub const lifetime = 7200;
+pub const csrf_field = "_csrf";
+pub fn register(conn: db.Connection, io: std.Io, gpa: std.mem.Allocator, name: []const u8, password: []const u8) !void
+pub fn authenticate(conn: db.Connection, io: std.Io, gpa: std.mem.Allocator, name: []const u8, password: []const u8) !i64
+pub const Session = struct
+    pub fn matches(session: Session, token: []const u8) bool
+pub const Issued = struct { token: Token, csrf: Token };
+pub fn issue(conn: db.Connection, io: std.Io, previous: ?Session, user: ?i64, now: i64) !Issued
+pub fn find(conn: db.Connection, token: []const u8, now: i64) !?Session
+pub fn revoke(conn: db.Connection, session: Session) !void
+pub const Browser = struct
+    pub fn cookieName(browser: Browser) []const u8
+    pub fn current(browser: Browser, ctx: *const bazig.Context, conn: db.Connection) !?Session
+    pub fn visitor(browser: Browser, ctx: *bazig.Context, conn: db.Connection) !Session
+    pub fn requireUserSession(browser: Browser, ctx: *bazig.Context, conn: db.Connection) !?Session
+    pub fn verifyCsrf(_: Browser, ctx: *bazig.Context, session: Session, form: bazig.Form) !bool
+    pub fn login(browser: Browser, ctx: *bazig.Context, conn: db.Connection, session: Session, name: []const u8, password: []const u8) !bool
+    pub fn logout(browser: Browser, ctx: *bazig.Context, conn: db.Connection, session: Session) !void
+# src/sqlite/commands.zig
+pub const Options = struct
+pub fn known(name: []const u8) bool
+pub fn run(options: Options, args: []const []const u8, out: *std.Io.Writer, input: *std.Io.Reader) !void
+# src/storage/root.zig
+pub const Local = @import("local.zig");
+pub const Fake = @import("fake.zig");
+pub const Faulty = @import("faulty.zig");
+pub const S3 = @import("s3.zig");
+pub const Metadata = struct { size: u64 };
+pub const Options = struct
+    pub fn validate(opt: Options) !void
+pub fn validateKey(key: Key) !void
+pub const Disk = struct
+    pub fn init(driver: anytype) Disk
+    pub fn stat(self: Disk, key: Key) !Metadata
+    pub fn exists(self: Disk, key: Key) !bool
+    pub fn copy(self: Disk, from: Key, to: Key) !void
+    pub fn delete(self: Disk, key: Key) !void
+    pub fn readStream(self: Disk, key: Key, out: *Io.Writer, opt: Options) !u64
+    pub fn writeStream(self: Disk, key: Key, input: *Io.Reader, opt: Options) !u64
+    pub fn put(self: Disk, key: Key, bytes: []const u8) !void
+    pub fn get(self: Disk, gpa: std.mem.Allocator, key: Key, limit: usize) ![]u8
+pub fn transfer(io: ?Io, r: *Io.Reader, w: *Io.Writer, opt: Options) !u64
+# src/storage/local.zig
+pub fn disk(self: *Local) storage.Disk
+pub fn metadata(self: *Local, key: []const u8) !storage.Metadata
+pub fn readObject(self: *Local, key: []const u8, out: *Io.Writer, opt: storage.Options) !u64
+pub fn writeObject(self: *Local, key: []const u8, input: *Io.Reader, opt: storage.Options) !u64
+pub fn copyObject(self: *Local, from: []const u8, to: []const u8) !void
+pub fn deleteObject(self: *Local, key: []const u8) !void
+# src/storage/fake.zig
+pub fn init(gpa: std.mem.Allocator, limit: usize) Fake
+pub fn disk(self: *Fake) storage.Disk
+pub fn deinit(self: *Fake) void
+pub fn expectExists(self: *Fake, key: []const u8) !void
+pub fn expectMissing(self: *Fake, key: []const u8) !void
+pub fn metadata(self: *Fake, key: []const u8) !storage.Metadata
+pub fn readObject(self: *Fake, key: []const u8, out: *std.Io.Writer, opt: storage.Options) !u64
+pub fn writeObject(self: *Fake, key: []const u8, r: *std.Io.Reader, opt: storage.Options) !u64
+pub fn deleteObject(self: *Fake, key: []const u8) !void
+pub fn copyObject(self: *Fake, from: []const u8, to: []const u8) !void
+# src/storage/faulty.zig
+pub fn disk(self: *Faulty) storage.Disk
+pub fn metadata(self: *Faulty, key: []const u8) !storage.Metadata
+pub fn readObject(self: *Faulty, key: []const u8, out: *std.Io.Writer, opt: storage.Options) !u64
+pub fn writeObject(self: *Faulty, key: []const u8, input: *std.Io.Reader, opt: storage.Options) !u64
+pub fn copyObject(self: *Faulty, from: []const u8, to: []const u8) !void
+pub fn deleteObject(self: *Faulty, key: []const u8) !void
+# src/storage/s3.zig
+pub const Config = struct
+    pub fn validate(c: Config) !void
+pub fn init(client: *std.http.Client, clock: Clock, cfg: Config) !S3
+pub fn signedUrl(self: S3, gpa: Allocator, method: Method, key: Bytes, seconds: u32) ![]u8
+pub fn disk(self: *S3) storage.Disk
+pub fn metadata(self: S3, key: Bytes) !storage.Metadata
+pub fn readObject(self: S3, key: Bytes, out: *Io.Writer, opt: storage.Options) !u64
+pub fn deleteObject(self: S3, key: Bytes) !void
+pub fn copyObject(self: S3, from: Bytes, to: Bytes) !void
+pub fn writeObject(self: S3, key: Bytes, input: *Io.Reader, opt: storage.Options) !u64
+pub const Object = struct { key: Bytes, size: u64 };
+pub const Page = struct
+    pub fn deinit(page: *Page) void
+pub fn list(self: S3, gpa: Allocator, prefix: Bytes, continuation: ?Bytes, limit: u16) !Page
+# src/typescript/root.zig
+pub const Kind = union(enum)
+pub const Field = struct { name: []const u8, kind: Kind, default: bool = false };
+pub const Variant = struct { name: []const u8, payload: ?Kind };
+pub const Definition = struct
+pub const Model = struct
+pub const Mode = enum { output, input };
+pub const Options = struct { mode: Mode = .output };
+pub fn model(comptime roots: anytype) Model
+pub fn write(out: *Writer, comptime roots: anytype, options: Options) Writer.Error!void
+pub fn writeDefinition(out: *Writer, d: Definition, mode: Mode) Writer.Error!void
+pub fn writeKind(out: *Writer, kind: Kind) Writer.Error!void
+pub fn property(out: *Writer, text: []const u8) Writer.Error!void
+pub fn reach(comptime types: anytype) []const type
+pub fn kindOf(comptime T: type) Kind
+# src/view/root.zig
+pub const TrustedHtml = values.TrustedHtml;
+pub const trusted = values.trusted;
+pub const sanitize = values.sanitize;
+pub const json = values.json;
+pub const attribute = values.attribute;
+pub const url = values.url;
+pub const assetUrl = values.assetUrl;
+pub const respond = @import("http.zig").respond;
+pub const stream = @import("http.zig").stream;
+pub inline fn field(value: anytype, comptime name: []const u8, comptime loc: []const u8) Field(@TypeOf(value), name, loc)
+pub inline fn condition(value: anytype, comptime loc: []const u8) bool
+pub inline fn optional(value: anytype, comptime loc: []const u8) @TypeOf(value)
+pub inline fn iterable(value: anytype, comptime loc: []const u8) @TypeOf(value)
+        pub const template = Page;
+pub fn component(comptime Page: type, props: anytype) Component(Page, @TypeOf(props))
+pub fn write(out: *std.Io.Writer, value: anytype, comptime loc: []const u8) !void
+# src/view/http.zig
+pub fn respond(ctx: *Context, comptime Page: type, model: anytype, buffer: []u8) !void
+pub fn stream(ctx: *Context, comptime Page: type, model: anytype, buffer: []u8) !void
+# environment
+APP_DEBUG
+APP_ENV
+APP_HOST
+APP_PORT
+BAZIG_APP_KEY
+BAZIG_ASSET_VERSION
+BAZIG_CONCURRENCY
+BAZIG_DEV_CLIENT
+BAZIG_DEV_RELOAD
+BAZIG_DEV_TOKEN
+BAZIG_EPOLL_CONNECTIONS
+BAZIG_EXECUTION_BYTES
+BAZIG_FRAMEWORK
+BAZIG_HEADER_MS
+BAZIG_METRICS_ADDR
+BAZIG_PACKAGE_HASH
+BAZIG_PACKAGE_URL
+BAZIG_PREVIOUS_KEYS
+BAZIG_REQUEST_MS
+BAZIG_STREAMS
+BAZIG_TRUSTED_PROXIES
+BAZIG_VITE_BIN
+BAZIG_VITE_URL
+BAZIG_WORKERS
+DB_URL
+SESSION_SECURE_COOKIE
+VITE_HOST
+VITE_PORT
+# bazig --help
+bazig new NAME [--minimal|--api|--web|--auth|--mvc [--auth]|--vue [--auth] [--spa] [--ui=default|none]] [--db=sqlite|postgres|mysql] [--registration=open|closed]
+bazig serve [--client]
+bazig dev [--spa|--backend] [--client] [--vite-host=HOST] [--vite-port=PORT]
+bazig build [--release] [--optimize=safe|fast|small] [--prefix=PATH] [--target=TRIPLE]
+bazig routes
+bazig deploy:check
+bazig test
+bazig migrate
+bazig migrate:status
+bazig migrate:rollback
+bazig migrate:reset
+bazig migrate:fresh [--seed]
+bazig db:seed
+bazig db:backup PATH
+bazig user:create NAME
+bazig admin:create NAME
+bazig make:view|component|layout|page|vue-component NAME
+bazig make:lang TAG DOMAIN
+bazig make:job|event|listener|mail|notification|command|task NAME
+bazig lang:check [--strict] [--default=TAG]
+bazig openapi:generate|openapi:check [--output=PATH]
+bazig openapi:diff [--against=PATH]
+bazig client:generate|client:check [--output=PATH]
+bazig --version

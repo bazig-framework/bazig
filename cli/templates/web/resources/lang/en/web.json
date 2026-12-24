@@ -1,0 +1,13 @@
+{
+  "login": "Sign in",
+  "username": "Username",
+  "password": "Password",
+  "missing": "Enter your username and password.",
+  "invalid": "Invalid username or password.",
+  "logout": "Sign out",
+  "notes": "Notes",
+  "new": "New note",
+  "save": "Save",
+  "too_long": "Keep notes under 500 bytes.",
+  "empty": "Write something first."
+}

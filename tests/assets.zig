@@ -1,0 +1,109 @@
+const std = @import("std");
+const t = std.testing;
+const bazig = @import("bazig");
+const assets = @import("bazig_assets");
+
+test "assets have portable public paths and explicit MIME types" {
+    for ([_][]const u8{ "", "/a", "a/", "d//a", ".", ".env", "a/../b", "a\\b", "b%2Fa", "a:b", "x.", "aux.js", "a/.svn/x" }) |path|
+        try t.expect(!assets.valid(path));
+    try t.expect(assets.valid("css/app-v2.min.css"));
+    try t.expectEqualStrings("text/css; charset=utf-8", assets.mime("css/app.CSS").?);
+    try t.expect(assets.mime("configuration.zig") == null);
+}
+
+const inputs = [_]assets.Input{
+    .{ .name = "css/app.css", .bytes = "body{}" },
+    .{ .name = "app.js", .bytes = "alert(1)" },
+    .{ .name = "robots.txt", .bytes = "User-agent: *", .fingerprint = false },
+};
+
+test "a single manifest resolves embedded, filesystem and CDN references" {
+    var manifest = try assets.Manifest.init(t.allocator, &inputs);
+    defer manifest.deinit();
+    const cdn = assets.Resolver{ .manifest = &manifest, .origin = "https://cdn.example.org" };
+    var buffer: [512]u8 = undefined;
+    var w = std.Io.Writer.fixed(&buffer);
+    try cdn.stylesheet(&w, "css/app.css");
+    try cdn.script(&w, "app.js");
+    try t.expect(std.mem.find(u8, w.buffered(), "https://cdn.example.org/build/css/app.") != null);
+    try t.expect(std.mem.find(u8, w.buffered(), "https://cdn.example.org/build/app.") != null);
+    try t.expectError(error.MissingAsset, cdn.url(&buffer, "missing.js"));
+    const invalid = assets.Resolver{ .manifest = &manifest, .origin = "https://host/\"bad" };
+    try t.expectError(error.InvalidOrigin, invalid.url(&buffer, "app.js"));
+}
+
+const State = struct {
+    public: assets.Mount,
+    fn handle(ctx: *bazig.Context) !void {
+        try (try ctx.service(State)).public.serve(ctx);
+    }
+};
+
+test "register only manifest routes and distinguish fingerprints from ordinary assets" {
+    var manifest = try assets.Manifest.init(t.allocator, &inputs);
+    defer manifest.deinit();
+    const resolver = assets.Resolver{ .manifest = &manifest };
+    var state = State{ .public = .{ .resolver = resolver, .source = .{ .embedded = &inputs } } };
+    var app = try bazig.Application.init(t.allocator, .{});
+    defer app.deinit();
+    try app.provide(&state);
+    try state.public.register(&app, State.handle);
+    app.finalize();
+    const client = bazig.testing.Client.init(&app, t.allocator, t.io);
+    var path: [256]u8 = undefined;
+    var css = try client.get(try resolver.url(&path, "css/app.css"));
+    defer css.deinit();
+    try css.expectBody("body{}");
+    try t.expectEqualStrings("public, max-age=31536000, immutable", css.header("cache-control").?);
+    var plain = try client.get("/build/robots.txt");
+    defer plain.deinit();
+    try t.expectEqualStrings("no-cache", plain.header("cache-control").?);
+    var absent = try client.get("/build/manifest.json");
+    defer absent.deinit();
+    try absent.expectStatus(.not_found);
+}
+
+test "a Node-free app builds, loads and serves filesystem assets with revalidation" {
+    var src = t.tmpDir(.{});
+    defer src.cleanup();
+    var out = t.tmpDir(.{});
+    defer out.cleanup();
+    try src.dir.writeFile(t.io, .{ .sub_path = "app.css", .data = "p{}" });
+    var built = try assets.build(t.allocator, t.io, src.dir, out.dir, &.{"app.css"}, 64);
+    built.deinit();
+
+    const json = try assets.read(t.allocator, t.io, out.dir, "manifest.json", assets.Manifest.max_bytes);
+    defer t.allocator.free(json);
+    var manifest = try assets.Manifest.parse(t.allocator, json);
+    defer manifest.deinit();
+    const resolver = assets.Resolver{ .manifest = &manifest };
+    var state = State{ .public = .{ .resolver = resolver, .source = .{ .directory = .{ .dir = out.dir, .allocator = t.allocator } } } };
+    var app = try bazig.Application.init(t.allocator, .{});
+    defer app.deinit();
+    try app.provide(&state);
+    try state.public.register(&app, State.handle);
+    app.finalize();
+    const client = bazig.testing.Client.init(&app, t.allocator, t.io);
+
+    var buf: [256]u8 = undefined;
+    const url = try resolver.url(&buf, "app.css");
+    var first = try client.get(url);
+    defer first.deinit();
+    try first.expectBody("p{}");
+    try t.expectEqualStrings("text/css; charset=utf-8", first.header("content-type").?);
+    try t.expectEqualStrings("public, max-age=31536000, immutable", first.header("cache-control").?);
+    var again = try client.request(.GET, url, "", &.{.{ .name = "If-None-Match", .value = first.header("etag").? }});
+    defer again.deinit();
+    try again.expectStatus(.not_modified);
+    try again.expectBody("");
+
+    // Tampered content never reaches the client under a stale fingerprint.
+    try out.dir.writeFile(t.io, .{ .sub_path = try manifest.path("app.css"), .data = "evil" });
+    var tampered = try client.get(url);
+    defer tampered.deinit();
+    try t.expect(tampered.status != .ok);
+    try out.dir.deleteFile(t.io, try manifest.path("app.css"));
+    var missing = try client.get(url);
+    defer missing.deinit();
+    try missing.expectStatus(.not_found);
+}

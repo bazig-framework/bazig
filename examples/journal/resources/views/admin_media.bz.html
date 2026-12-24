@@ -1,0 +1,13 @@
+<h1>{{ t.text("journal.media.title") }}</h1>
+@if (failure) |message| {<p class="error" role="alert">{{ message }}</p>}
+<form method="post" action="/admin/media" enctype="multipart/form-data">
+<input type="hidden" name="_csrf" value="{{ csrf }}">
+<label for="image">{{ t.text("journal.media.label") }}</label>
+<input id="image" name="image" type="file" accept="image/jpeg,image/png,image/webp,image/gif" required>
+<button>{{ t.text("journal.media.upload") }}</button>
+</form>
+<p class="meta">{{ t.text("journal.media.note") }}</p>
+<table>
+@for (items) |item| {<tr><td><img src="{{ item.src }}" alt="" width="96"></td><td>{{ item.label }}<br><code>&lt;img src="{{ item.src }}" alt=""&gt;</code></td><td class="actions"><form method="post" action="{{ item.delete_href }}"><input type="hidden" name="_csrf" value="{{ csrf }}"><button class="quiet">{{ t.text("journal.media.delete") }}</button></form></td></tr>
+}
+</table>

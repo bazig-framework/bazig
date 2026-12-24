@@ -1,0 +1,28 @@
+{
+  "app.home": "Accueil",
+  "app.dashboard": "Tableau de bord",
+  "app.settings": "Paramètres",
+  "app.language": "Langue",
+  "app.skip": "Aller au contenu",
+  "action.save": "Enregistrer",
+  "action.cancel": "Annuler",
+  "action.delete": "Supprimer",
+  "action.edit": "Modifier",
+  "action.create": "Créer",
+  "action.back": "Retour",
+  "action.search": "Rechercher",
+  "status.saved": "Modifications enregistrées.",
+  "status.deleted": "Supprimé.",
+  "status.error": "Une erreur s’est produite. Veuillez réessayer.",
+  "status.not_found": "Page introuvable.",
+  "status.forbidden": "Vous n’êtes pas autorisé à effectuer cette action.",
+  "pagination.previous": "Précédent",
+  "pagination.next": "Suivant",
+  "pagination.page": "Page {page} sur {pages}",
+  "results": {
+    "=0": "Aucun résultat",
+    "one": "{count} résultat",
+    "many": "{count} de résultats",
+    "other": "{count} résultats"
+  }
+}

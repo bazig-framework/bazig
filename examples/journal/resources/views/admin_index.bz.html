@@ -1,0 +1,7 @@
+<header><h1>{{ t.text("journal.admin.articles") }}</h1><form method="post" action="/logout">
+<input type="hidden" name="_csrf" value="{{ csrf }}"><button class="quiet">{{ t.text("journal.admin.sign_out") }}</button></form></header>
+<p><a href="/admin/articles/new">{{ t.text("journal.admin.new") }}</a></p>
+<table><tr><th>{{ t.text("journal.admin.title") }}</th><th>{{ t.text("journal.admin.status") }}</th><th>{{ t.text("journal.admin.actions") }}</th></tr>
+@for (items) |item| {<tr><td><a href="{{ item.edit_href }}">{{ item.title }}</a></td><td class="status">@if (item.published) { {{ t.text("journal.admin.published") }} } else { {{ t.text("journal.admin.draft") }} }</td><td class="actions"><a href="{{ item.preview_href }}">{{ t.text("journal.admin.preview") }}</a> @if (item.published) {<form method="post" action="{{ item.toggle_href }}"><input type="hidden" name="_csrf" value="{{ csrf }}"><button class="quiet">{{ t.text("journal.admin.unpublish") }}</button></form>} else {<form method="post" action="{{ item.toggle_href }}"><input type="hidden" name="_csrf" value="{{ csrf }}"><button class="quiet">{{ t.text("journal.admin.publish") }}</button></form>}</td></tr>
+}</table>
+@if (pager.show) {<nav class="pager">@if (pager.prev_href) |href| {<a href="{{ href }}">{{ t.text("journal.pager.newer") }}</a>}@if (pager.next_href) |href| {<a href="{{ href }}">{{ t.text("journal.pager.older") }}</a>}</nav>}

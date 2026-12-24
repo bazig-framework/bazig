@@ -1,0 +1,12 @@
+{
+  "required": "{field} is required.",
+  "min": "{field} must be at least {min}.",
+  "min.string": "{field} must be at least {min} bytes long.",
+  "max": "{field} must be at most {max}.",
+  "max.string": "{field} must be at most {max} bytes long.",
+  "invalid": "{field} is invalid.",
+  "type": "{field} has the wrong type.",
+  "unknown_field": "{field} is not allowed.",
+  "fields.title": "Title",
+  "fields.summary": "Summary"
+}

@@ -1,0 +1,5 @@
+@if (preview) {<p class="notice">{{ notice }} <a href="{{ edit_href }}">{{ t.text("journal.preview.back") }}</a></p>}
+<article><h1>{{ title }}</h1>
+<p class="meta">@if (date) |published| { {{ published }} } else { {{ t.text("journal.article.unpublished") }} }@if (category_href) |category| {@if (category_name) |name| { · <a href="{{ category }}">{{ name }}</a>}}</p>
+<div class="body">{{ body }}</div></article>
+<p><a href="/">{{ t.text("journal.article.all") }}</a></p>

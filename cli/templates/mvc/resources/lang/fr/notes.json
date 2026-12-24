@@ -1,0 +1,11 @@
+{
+  "title": "Notes",
+  "account": "Compte",
+  "new": "Nouvelle note",
+  "add": "Ajouter",
+  "edit": "Modifier la note",
+  "save": "Enregistrer",
+  "delete": "Supprimer",
+  "invalid": "Saisissez une note de 1 à 500 octets.",
+  "missing": "Note introuvable."
+}

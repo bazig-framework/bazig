@@ -1,0 +1,66 @@
+@if (existing) {
+<h1>{{ t.text("journal.admin.edit_heading") }}</h1>
+<p class="meta"><span class="status">@if (published) { {{ t.text("journal.admin.published") }} } else { {{ t.text("journal.admin.draft") }} }</span> · <a href="{{ preview_href }}">{{ t.text("journal.admin.preview") }}</a>@if (view_href) |href| { · <a href="{{ href }}">{{ t.text("journal.admin.view") }}</a>}</p>
+} else {
+<h1>{{ t.text("journal.admin.new_heading") }}</h1>
+}
+@if (failure) |message| {<p class="error" role="alert">{{ message }}</p>}
+<form method="post" action="{{ action }}">
+<input type="hidden" name="_csrf" value="{{ csrf }}">
+<label for="title">{{ t.text("journal.admin.title_label") }}</label>
+<input id="title" name="title" required maxlength="200" value="{{ title }}">
+<label for="slug">{{ t.text("journal.admin.slug_label") }}</label>
+<input id="slug" name="slug" maxlength="80" placeholder="{{ t.text("journal.admin.slug_placeholder") }}" value="{{ slug }}">
+<label for="category">{{ t.text("journal.admin.category_label") }}</label>
+<select id="category" name="category"><option value="">{{ t.text("journal.admin.category_none") }}</option>
+@for (categories) |entry| {@if (entry.selected) {<option value="{{ entry.id }}" selected>{{ entry.name }}</option>} else {<option value="{{ entry.id }}">{{ entry.name }}</option>}}
+</select>
+<label for="summary">{{ t.text("journal.admin.summary_label") }}</label>
+<textarea id="summary" name="summary" rows="3" maxlength="500" class="short">{{ summary }}</textarea>
+<label for="body">{{ t.text("journal.admin.body_label") }}</label>
+<div class="editor-shell" data-journal-editor
+  data-csrf="{{ csrf }}"
+  data-upload-url="/admin/media"
+  data-label-toolbar="{{ t.text("journal.editor.toolbar") }}"
+  data-label-area="{{ t.text("journal.editor.area") }}"
+  data-label-bold="{{ t.text("journal.editor.bold") }}"
+  data-label-italic="{{ t.text("journal.editor.italic") }}"
+  data-label-strike="{{ t.text("journal.editor.strike") }}"
+  data-label-heading2="{{ t.text("journal.editor.heading2") }}"
+  data-label-bullet-list="{{ t.text("journal.editor.bullet_list") }}"
+  data-label-ordered-list="{{ t.text("journal.editor.ordered_list") }}"
+  data-label-blockquote="{{ t.text("journal.editor.blockquote") }}"
+  data-label-code-block="{{ t.text("journal.editor.code_block") }}"
+  data-label-link="{{ t.text("journal.editor.link") }}"
+  data-label-image="{{ t.text("journal.editor.image") }}"
+  data-label-source="{{ t.text("journal.editor.source") }}"
+  data-label-rich="{{ t.text("journal.editor.rich") }}"
+  data-label-source-hint="{{ t.text("journal.editor.source_hint") }}"
+  data-label-link-url="{{ t.text("journal.editor.link_url") }}"
+  data-label-link-title="{{ t.text("journal.editor.link_title") }}"
+  data-label-link-apply="{{ t.text("journal.editor.link_apply") }}"
+  data-label-link-remove="{{ t.text("journal.editor.link_remove") }}"
+  data-label-link-invalid="{{ t.text("journal.editor.link_invalid") }}"
+  data-label-image-title="{{ t.text("journal.editor.image_title") }}"
+  data-label-image-library="{{ t.text("journal.editor.image_library") }}"
+  data-label-image-upload="{{ t.text("journal.editor.image_upload") }}"
+  data-label-image-alt="{{ t.text("journal.editor.image_alt") }}"
+  data-label-image-caption="{{ t.text("journal.editor.image_caption") }}"
+  data-label-image-insert="{{ t.text("journal.editor.image_insert") }}"
+  data-label-image-uploading="{{ t.text("journal.editor.image_uploading") }}"
+  data-label-image-empty="{{ t.text("journal.editor.image_empty") }}"
+  data-label-image-failed="{{ t.text("journal.editor.image_failed") }}"
+  data-label-close="{{ t.text("journal.editor.close") }}">
+  <div id="journal-editor-root"></div>
+  <textarea id="body" name="body">{{ body }}</textarea>
+  <select id="journal-media-library" hidden aria-hidden="true">
+  @for (media) |item| {<option value="{{ item.src }}">{{ item.label }}</option>}
+  </select>
+</div>
+<p class="meta">{{ t.text("journal.admin.body_help") }}</p>
+<button name="intent" value="save">{{ t.text("journal.admin.save_draft") }}</button> <button name="intent" value="publish">{{ t.text("journal.admin.save_publish") }}</button>
+</form>
+@if (existing) {
+<form method="post" action="{{ delete_action }}" data-confirm="{{ t.text("journal.admin.delete_confirm") }}">
+<input type="hidden" name="_csrf" value="{{ csrf }}"><button class="quiet">{{ t.text("journal.admin.delete") }}</button></form>
+}

@@ -1,0 +1,11 @@
+{
+  "title": "Notes",
+  "account": "Account",
+  "new": "New note",
+  "add": "Add",
+  "edit": "Edit note",
+  "save": "Save",
+  "delete": "Delete",
+  "invalid": "Enter a note of 1 to 500 bytes.",
+  "missing": "Note not found."
+}

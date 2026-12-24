@@ -1,0 +1,412 @@
+const std = @import("std");
+const t = std.testing;
+const b = @import("bazig");
+const db = @import("bazig_db");
+const sqlite = @import("bazig_sqlite");
+const pg = @import("bazig_postgres");
+const mysql = @import("bazig_mysql");
+
+const auth = @import("bazig_auth");
+const pw = "coffee before sunrise";
+const addr = "river@example.org";
+
+test "identity on SQLite" {
+    var raw = try sqlite.Connection.open(":memory:", .{});
+    defer raw.close();
+    try exercise(raw.db());
+}
+
+fn bootstrap(client: *b.testing.Browser, user_id: ?i64) ![64]u8 {
+    var res = try client.get("/session");
+    defer res.deinit();
+    try res.expectStatus(.ok);
+    try t.expectEqualStrings("application/json", res.header("content-type").?);
+    try t.expectEqualStrings("no-store", res.header("cache-control").?);
+    if (res.header("set-cookie")) |cookie| try t.expect(std.mem.find(u8, cookie, "HttpOnly") != null);
+    const State = struct { csrf: []const u8, user_id: ?i64 };
+    const parsed = try std.json.parseFromSlice(State, t.allocator, res.body, .{});
+    defer parsed.deinit();
+    try t.expectEqual(user_id, parsed.value.user_id);
+    try t.expectEqual(64, parsed.value.csrf.len);
+    return parsed.value.csrf[0..64].*;
+}
+
+test "browser bootstrap and session-bound CSRF for headers and forms across login" {
+    const Routes = struct {
+        const browser: auth.Browser = .{};
+
+        fn session(ctx: *b.Context) !void {
+            try browser.bootstrap(ctx, (try ctx.service(auth.Store)).*);
+        }
+
+        fn login(ctx: *b.Context) !void {
+            const store = (try ctx.service(auth.Store)).*;
+            const visitor = try browser.visitor(ctx, store);
+            if (!try auth.Browser.verifyCsrf(ctx, visitor, null)) return;
+            try browser.login(ctx, store, visitor, addr, pw, false);
+            try ctx.text("ok");
+        }
+
+        fn submit(ctx: *b.Context) !void {
+            const visitor = try browser.visitor(ctx, (try ctx.service(auth.Store)).*);
+            const form = try ctx.form() orelse return;
+            if (!try auth.Browser.verifyCsrf(ctx, visitor, form)) return;
+            try ctx.text("ok");
+        }
+    };
+    var raw = try sqlite.Connection.open(":memory:", .{});
+    defer raw.close();
+    var buf: [512]u8 = undefined;
+    var out: std.Io.Writer = .fixed(&buf);
+    try db.migrate(raw.db(), t.allocator, &.{auth.schema}, .up, &out);
+    var fake: auth.FakeNotifier = .{};
+    var store = auth.Store{ .conn = raw.db(), .io = t.io, .gpa = t.allocator, .notifier = fake.notifier() };
+    const uid = try store.register("River", addr, pw, 10);
+    var app = try b.Application.init(t.allocator, .{});
+    defer app.deinit();
+    try app.provide(&store);
+    try app.get("/session", Routes.session);
+    try app.route(.POST, "/login", Routes.login);
+    try app.route(.POST, "/submit", Routes.submit);
+    app.finalize();
+    var br = b.testing.Browser.init(&app, t.allocator, t.io);
+    defer br.deinit();
+    const guest = try bootstrap(&br, null);
+    try t.expectEqual(guest, try bootstrap(&br, null));
+    var missing = try br.request(.POST, "/login", "", &.{});
+    defer missing.deinit();
+    try missing.expectStatus(.forbidden);
+    const header: std.http.Header = .{ .name = "x-csrf-token", .value = &guest };
+    var other = try br.client.request(.POST, "/login", "", &.{header});
+    defer other.deinit();
+    try other.expectStatus(.forbidden);
+    var login = try br.request(.POST, "/login", "", &.{header});
+    defer login.deinit();
+    try login.expectStatus(.ok);
+    const signed = try bootstrap(&br, uid);
+    try t.expect(!std.mem.eql(u8, &guest, &signed));
+    var stale = try br.request(.POST, "/login", "", &.{header});
+    defer stale.deinit();
+    try stale.expectStatus(.forbidden);
+    var old_form = try br.postForm("/submit", "_csrf=" ++ guest);
+    defer old_form.deinit();
+    try old_form.expectStatus(.forbidden);
+    var conflict = try br.request(.POST, "/submit", "_csrf=" ++ signed, &.{
+        header, .{ .name = "Content-Type", .value = "application/x-www-form-urlencoded" },
+    });
+    defer conflict.deinit();
+    try conflict.expectStatus(.forbidden);
+    var valid = try br.postForm("/submit", "_csrf=" ++ signed);
+    defer valid.deinit();
+    try valid.expectStatus(.ok);
+}
+
+fn exercise(conn: db.Conn) !void {
+    var buf: [512]u8 = undefined;
+    var out: std.Io.Writer = .fixed(&buf);
+    const migrations = [_]db.Migration{ auth.schema, auth.rbac.schema };
+    try db.migrate(conn, t.allocator, &migrations, .up, &out);
+    var fake: auth.FakeNotifier = .{};
+    const store = auth.Store{ .conn = conn, .io = t.io, .gpa = t.allocator, .notifier = fake.notifier(), .recovery_floor = .zero };
+    const uid = try store.register("River", "River@Example.org", pw, 10);
+    try t.expectEqualStrings(addr, fake.last.?.email());
+    try t.expectError(error.Constraint, store.register("Creek", addr, pw, 10));
+    try t.expectError(error.InvalidCredentials, store.authenticate("no@example.org", pw));
+    try t.expectEqual(uid, try store.authenticate(addr, pw));
+    const verify = fake.last.?.token;
+    try t.expectError(error.InvalidToken, store.verifyEmail(&verify, 86410));
+    try store.resendVerification(uid, 11);
+    try t.expectError(error.InvalidToken, store.verifyEmail(&verify, 11));
+    const replacement = fake.last.?.token;
+    try store.verifyEmail(&replacement, 11);
+    try t.expect(try store.isEmailVerified(uid));
+    try t.expectError(error.InvalidToken, store.verifyEmail(&replacement, 12));
+    const guest = try store.issue(null, null, false, 15);
+    const current = (try store.find(&guest.token, 16)).?;
+    try t.expect(current.matches(&guest.session.csrf));
+    try t.expect(!current.matches(&verify));
+    const signed = try store.issue(current, uid, true, 17);
+    try t.expect(try store.find(&guest.token, 18) == null);
+    try t.expectError(error.ExpiredSession, store.issue(current, uid, false, 18));
+    const regular = try store.issue(null, uid, false, 19);
+    try t.expect(try store.find(&regular.token, 7219) == null);
+    try t.expect((try store.find(&signed.token, 7219)).?.remember);
+    try store.renew(signed.session, 100);
+    try t.expect(try store.find(&signed.token, auth.persistent + 18) != null);
+    try t.expect(try store.find(&signed.token, auth.persistent + 100) == null);
+    try store.requestPasswordReset("unknown@example.org", 20);
+    try t.expectEqual(2, fake.count);
+    try store.requestPasswordReset(addr, 21);
+    const reset = fake.last.?.token;
+    try t.expectError(error.InvalidToken, store.verifyEmail(&reset, 22));
+    try t.expectError(error.InvalidToken, store.resetPassword(&reset, pw, 3621));
+    try t.expectError(error.InvalidPassword, store.resetPassword(&reset, "short", 22));
+    try t.expect(try store.find(&regular.token, 22) != null);
+    const stolen = try store.createToken(uid, null, null);
+    try t.expect(try store.resolveToken(stolen.value(), 22) != null);
+    try store.resetPassword(&reset, "new morning ritual", 22);
+    // A reset also cuts off API tokens an attacker may have minted.
+    try t.expect(try store.resolveToken(stolen.value(), 24) == null);
+    try t.expectError(error.InvalidToken, store.resetPassword(&reset, pw, 23));
+    try t.expect(try store.find(&signed.token, 24) == null);
+    try t.expect(try store.find(&regular.token, 24) == null);
+    try t.expectEqual(uid, try store.authenticate(addr, "new morning ritual"));
+
+    const api = try store.createToken(uid, "posts:read posts:write", 50);
+    const access = (try store.resolveToken(api.value(), 30)).?;
+    try t.expect(access.can("posts:read") and !access.can("posts"));
+    {
+        var rows = try conn.query("SELECT last_used_at,digest FROM api_tokens", &.{});
+        defer rows.deinit();
+        try t.expect(try rows.next());
+        try t.expectEqual(30, try rows.int(0));
+        try t.expect(!std.mem.endsWith(u8, api.value(), try rows.text(1)));
+    }
+    var wrong = api;
+    wrong.bytes[wrong.len - 1] ^= 1;
+    try t.expect(try store.resolveToken(wrong.value(), 31) == null);
+    try t.expect(try store.resolveToken(api.value(), 50) == null);
+    try store.revokeToken(uid + 1, api.id);
+    try t.expect(try store.resolveToken(api.value(), 32) != null);
+    try store.revokeToken(uid, api.id);
+    try t.expect(try store.resolveToken(api.value(), 33) == null);
+    const unrestricted = try store.createToken(uid, null, null);
+    try t.expect((try store.resolveToken(unrestricted.value(), 34)).?.can("all"));
+    const narrow = try store.createToken(uid, "", null);
+    try t.expect(!(try store.resolveToken(narrow.value(), 34)).?.can("all"));
+    try store.revokeTokens(uid);
+    try t.expect(try store.resolveToken(unrestricted.value(), 35) == null);
+
+    try conn.script("INSERT INTO roles(id,name) VALUES(1,'editor'); INSERT INTO permissions(id,name) VALUES(1,'publish'); INSERT INTO role_permissions(role_id,permission_id) VALUES(1,1);");
+    try conn.exec(if (conn.dialect == .postgres) "INSERT INTO user_roles(user_id,role_id) VALUES($1,1)" else "INSERT INTO user_roles(user_id,role_id) VALUES(?,1)", &.{.{ .int = uid }});
+    var tr = db.Tracker.init(t.allocator, conn, .{});
+    defer tr.deinit();
+    try permissions(t.allocator, tr.conn(), uid);
+    try tr.expectQueryCount(1);
+    if (conn.dialect == .sqlite) try t.checkAllAllocationFailures(t.allocator, permissions, .{ conn, uid });
+    try db.migrate(conn, t.allocator, &migrations, .reset, &out);
+}
+fn permissions(alloc: std.mem.Allocator, conn: db.Conn, uid: i64) !void {
+    var set = try auth.rbac.loadPermissions(conn, alloc, uid);
+    defer set.deinit();
+    try t.expect(set.has("publish") and !set.has("delete"));
+}
+
+test "typed before and deny, limiter saturation and expiry" {
+    const P = struct {
+        pub const Action = enum { read, edit };
+        pub fn before(actor: i64, _: Action, _: i64) ?bool {
+            return if (actor == 0) true else null;
+        }
+        pub fn allow(actor: i64, action: Action, id: i64) bool {
+            return action == .read or actor == id;
+        }
+    };
+    try t.expect(auth.can(P, 0, .edit, 2));
+    try t.expect(!auth.can(P, 1, .edit, 2));
+    var l: auth.RateLimiter(1) = .{ .limit = 2, .seconds = 30 };
+    try t.expectEqual(0, l.retry(t.io, "a", 10));
+    try t.expectEqual(0, l.retry(t.io, "a", 11));
+    try t.expectEqual(28, l.retry(t.io, "a", 12));
+    try t.expectEqual(0, l.retry(t.io, "b", 13));
+    try t.expectEqual(0, l.retry(t.io, "b", 40));
+}
+
+test "a full rate limiter admits new keys and keeps limiting guessed ones (SR-1)" {
+    var l: auth.RateLimiter(3) = .{ .limit = 2, .seconds = 60 };
+    try t.expectEqual(0, l.retry(t.io, "victim", 10));
+    try t.expectEqual(0, l.retry(t.io, "victim", 10));
+    try t.expect(l.retry(t.io, "victim", 10) > 0);
+    // A flood of distinct keys must neither lock out new users nor reset the guessed key.
+    for (0..100) |i| {
+        var buf: [16]u8 = undefined;
+        try t.expectEqual(0, l.retry(t.io, try std.fmt.bufPrint(&buf, "flood{d}", .{i}), 11));
+    }
+    try t.expectEqual(0, l.retry(t.io, "someone", 12));
+    try t.expectEqual(58, l.retry(t.io, "victim", 12));
+}
+
+fn csrfFor(client: *b.testing.Client, path: []const u8, cookie: ?[]const u8) !struct { csrf: [64]u8, set: ?[]u8 } {
+    const headers: []const std.http.Header = if (cookie) |value| &.{.{ .name = "Cookie", .value = value }} else &.{};
+    var res = try client.request(.GET, path, "", headers);
+    defer res.deinit();
+    try res.expectStatus(.ok);
+    const parsed = try std.json.parseFromSlice(struct { csrf: []const u8, user_id: ?i64 }, t.allocator, res.body, .{});
+    defer parsed.deinit();
+    const set = if (res.header("set-cookie")) |value| try t.allocator.dupe(u8, value) else null;
+    return .{ .csrf = parsed.value.csrf[0..64].*, .set = set };
+}
+
+test "the session cookie is host-only over HTTPS and duplicates sign out (SR-13)" {
+    const Routes = struct {
+        fn secure(ctx: *b.Context) !void {
+            try (auth.Browser{}).bootstrap(ctx, (try ctx.service(auth.Store)).*);
+        }
+        fn plain(ctx: *b.Context) !void {
+            try (auth.Browser{ .secure = false }).bootstrap(ctx, (try ctx.service(auth.Store)).*);
+        }
+    };
+    var raw = try sqlite.Connection.open(":memory:", .{});
+    defer raw.close();
+    var buf: [512]u8 = undefined;
+    var out: std.Io.Writer = .fixed(&buf);
+    try db.migrate(raw.db(), t.allocator, &.{auth.schema}, .up, &out);
+    var fake: auth.FakeNotifier = .{};
+    var store = auth.Store{ .conn = raw.db(), .io = t.io, .gpa = t.allocator, .notifier = fake.notifier() };
+    var app = try b.Application.init(t.allocator, .{});
+    defer app.deinit();
+    try app.provide(&store);
+    try app.get("/secure", Routes.secure);
+    try app.get("/plain", Routes.plain);
+    app.finalize();
+    var client = b.testing.Client.init(&app, t.allocator, t.io);
+
+    const plain = try csrfFor(&client, "/plain", null);
+    defer t.allocator.free(plain.set.?);
+    try t.expect(std.mem.startsWith(u8, plain.set.?, "bazig_session=") and std.mem.find(u8, plain.set.?, "Secure") == null);
+
+    const first = try csrfFor(&client, "/secure", null);
+    defer t.allocator.free(first.set.?);
+    const set = first.set.?;
+    try t.expect(std.mem.startsWith(u8, set, "__Host-bazig_session=") and std.mem.endsWith(u8, set, "; Secure"));
+    try t.expect(std.mem.find(u8, set, "; Path=/") != null and std.mem.find(u8, set, "Domain") == null);
+    const pair = set[0..std.mem.indexOfScalar(u8, set, ';').?];
+
+    const again = try csrfFor(&client, "/secure", pair);
+    try t.expect(again.set == null);
+    try t.expectEqual(first.csrf, again.csrf);
+
+    var cookies: [2][192]u8 = undefined;
+    const planted = try std.fmt.bufPrint(&cookies[0], "bazig_session={s}", .{pair["__Host-bazig_session=".len..]});
+    const shadow = try csrfFor(&client, "/secure", planted);
+    defer t.allocator.free(shadow.set.?);
+    try t.expect(!std.mem.eql(u8, &first.csrf, &shadow.csrf));
+    const doubled = try std.fmt.bufPrint(&cookies[1], "{s}; {s}", .{ pair, pair });
+    const twice = try csrfFor(&client, "/secure", doubled);
+    defer t.allocator.free(twice.set.?);
+    try t.expect(!std.mem.eql(u8, &first.csrf, &twice.csrf));
+}
+
+test "recovery takes a fixed minimum time for known and unknown addresses (SR-8)" {
+    var raw = try sqlite.Connection.open(":memory:", .{});
+    defer raw.close();
+    var buf: [512]u8 = undefined;
+    var out: std.Io.Writer = .fixed(&buf);
+    try db.migrate(raw.db(), t.allocator, &.{auth.schema}, .up, &out);
+    var fake: auth.FakeNotifier = .{};
+    const floor: std.Io.Duration = .fromMilliseconds(150);
+    const store = auth.Store{ .conn = raw.db(), .io = t.io, .gpa = t.allocator, .notifier = fake.notifier(), .recovery_floor = floor };
+    _ = try store.register("River", addr, pw, 10);
+    for ([_][]const u8{ "unknown@example.org", "not an address", addr }) |email| {
+        const start = std.Io.Timestamp.now(t.io, .awake);
+        try store.requestPasswordReset(email, 20);
+        try t.expect(start.untilNow(t.io, .awake).nanoseconds >= floor.nanoseconds);
+    }
+    try t.expectEqual(2, fake.count);
+}
+
+test "crafted keys cannot share a victim's limiter bucket (SR-9)" {
+    // Wyhash zeroes its state when each 16-byte lane opens with its public secret, whatever the
+    // seed, so these keys collided under any fixed or random Wyhash seed.
+    const lanes = [_]u64{ 0xe7037ed1a0b428db, 0x8ebc6af09c88c6e3, 0x589965cc75374cc3 };
+    var victim: [64]u8 = @splat('v');
+    var attacker: [64]u8 = @splat('a');
+    for (lanes, 0..) |lane, i| {
+        std.mem.writeInt(u64, victim[16 * i ..][0..8], lane, .little);
+        std.mem.writeInt(u64, attacker[16 * i ..][0..8], lane, .little);
+    }
+    @memcpy(attacker[48..], victim[48..]);
+    try t.expectEqual(std.hash.Wyhash.hash(7, &victim), std.hash.Wyhash.hash(7, &attacker));
+    var l: auth.RateLimiter(4) = .{ .limit = 1, .seconds = 60 };
+    try t.expectEqual(0, l.retry(t.io, &victim, 10));
+    try t.expectEqual(0, l.retry(t.io, &attacker, 10));
+    try t.expect(l.retry(t.io, &victim, 10) > 0);
+}
+
+fn loadTestEnv(gpa: std.mem.Allocator) !std.process.Environ.Map {
+    const bazig = @import("bazig");
+    var base = try t.environ.createMap(gpa);
+    defer base.deinit();
+    for ([_][]const u8{ ".env", "../.env" }) |path| {
+        const bytes = std.Io.Dir.cwd().readFileAlloc(t.io, path, gpa, .limited(65536)) catch |err| switch (err) {
+            error.FileNotFound => continue,
+            else => return err,
+        };
+        defer gpa.free(bytes);
+        return bazig.Config.mergeDotEnv(gpa, &base, bytes);
+    }
+    return base.clone(gpa);
+}
+
+fn namespace() ![36]u8 {
+    var random: [8]u8 = undefined;
+    try t.io.randomSecure(&random);
+    return "bazig_test_identity_".* ++ std.fmt.bytesToHex(random, .lower);
+}
+
+test "identity on live PostgreSQL" {
+    var env = try loadTestEnv(t.allocator);
+    defer env.deinit();
+
+    const name = try namespace();
+    if (env.get("BAZIG_TEST_POSTGRES_URL")) |raw_url| {
+        var cfg = if (std.mem.startsWith(u8, raw_url, "postgres"))
+            try pg.Config.parseUrl(t.allocator, raw_url)
+        else blk: {
+            var parts = std.mem.splitScalar(u8, raw_url, ':');
+            const host = try t.allocator.dupe(u8, parts.first());
+            errdefer t.allocator.free(host);
+            const port: u16 = if (parts.next()) |p| try std.fmt.parseInt(u16, p, 10) else 5432;
+            const user = try t.allocator.dupe(u8, env.get("BAZIG_TEST_POSTGRES_USER") orelse "postgres");
+            errdefer t.allocator.free(user);
+            const pwd = try t.allocator.dupe(u8, env.get("BAZIG_TEST_POSTGRES_PWD") orelse "");
+            errdefer t.allocator.free(pwd);
+            const dbname = try t.allocator.dupe(u8, env.get("BAZIG_TEST_POSTGRES_DB") orelse "postgres");
+            break :blk pg.Config{ .host = host, .port = port, .user = user, .password = pwd, .database = dbname, .sslmode = .disable };
+        };
+        defer cfg.deinit(t.allocator);
+        var conn = try pg.Connection.connect(t.allocator, t.io, cfg);
+        defer conn.close();
+        var buf: [192]u8 = undefined;
+        try conn.db().script(try std.fmt.bufPrint(&buf, "CREATE SCHEMA {s}", .{name}));
+        const cleanup = try std.fmt.bufPrint(&buf, "DROP SCHEMA {s} CASCADE", .{name});
+        defer conn.db().script(cleanup) catch {};
+        var select: [80]u8 = undefined;
+        try conn.db().script(try std.fmt.bufPrint(&select, "SET search_path TO {s}", .{name}));
+        try exercise(conn.db());
+    } else return error.SkipZigTest;
+}
+
+test "identity on live MySQL" {
+    var env = try loadTestEnv(t.allocator);
+    defer env.deinit();
+    const name = try namespace();
+    if (env.get("BAZIG_TEST_MYSQL_URL")) |raw_url| {
+        var cfg = if (std.mem.startsWith(u8, raw_url, "mysql"))
+            try mysql.Config.parseUrl(t.allocator, raw_url)
+        else blk: {
+            var parts = std.mem.splitScalar(u8, raw_url, ':');
+            const host = try t.allocator.dupe(u8, parts.first());
+            errdefer t.allocator.free(host);
+            const port: u16 = if (parts.next()) |p| try std.fmt.parseInt(u16, p, 10) else 3306;
+            const user = try t.allocator.dupe(u8, env.get("BAZIG_TEST_MYSQL_USER") orelse "root");
+            errdefer t.allocator.free(user);
+            const pwd = try t.allocator.dupe(u8, env.get("BAZIG_TEST_MYSQL_PWD") orelse "");
+            errdefer t.allocator.free(pwd);
+            const dbname = try t.allocator.dupe(u8, "");
+            break :blk mysql.Config{ .host = host, .port = port, .user = user, .password = pwd, .database = dbname, .sslmode = .disable };
+        };
+        defer cfg.deinit(t.allocator);
+        var admin_cfg = cfg;
+        admin_cfg.database = "";
+        var conn = try mysql.Connection.connect(t.allocator, t.io, admin_cfg);
+        defer conn.close();
+        var buf: [96]u8 = undefined;
+        try conn.db().script(try std.fmt.bufPrint(&buf, "CREATE DATABASE {s}", .{name}));
+        const cleanup = try std.fmt.bufPrint(&buf, "DROP DATABASE {s}", .{name});
+        defer conn.db().script(cleanup) catch {};
+        var select: [80]u8 = undefined;
+        try conn.db().script(try std.fmt.bufPrint(&select, "USE {s}", .{name}));
+        try exercise(conn.db());
+    } else return error.SkipZigTest;
+}

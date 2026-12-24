@@ -1,0 +1,17 @@
+<header>
+  <h1>{{ t.text("web.notes") }}</h1>
+  <form method="post" action="/logout">
+    <input type="hidden" name="_csrf" value="{{ csrf }}">
+    <button>{{ t.text("web.logout") }}</button>
+  </form>
+</header>
+<form method="post" action="/notes">
+  <input type="hidden" name="_csrf" value="{{ csrf }}">
+  <label for="body">{{ t.text("web.new") }}</label>
+  @if (failure) |message| {<p class="error" role="alert">{{ message }}</p>}
+  <textarea id="body" name="body" rows="3" maxlength="500" required>{{ draft }}</textarea>
+  <button>{{ t.text("web.save") }}</button>
+</form>
+<ul>
+  @for (notes) |note| {<li>{{ note }}</li>}
+</ul>

@@ -1,0 +1,20 @@
+{
+  "environment": {
+    "os": "Linux-6.18.33.2-microsoft-standard-WSL2-x86_64-with-glibc2.43",
+    "arch": "x86_64",
+    "cpu": "",
+    "python": "3.14.4",
+    "runs": 3,
+    "count": 2500,
+    "streams": 256,
+    "executable_bytes": 10394840,
+    "idle_bytes": 3653632
+  },
+  "metrics": {
+    "p99_us /": 1635.4,
+    "p99_us /hello/Ada": 1659.6,
+    "loopback_peak_bytes": 3588096,
+    "sse_256_rss_bytes": 7249920,
+    "sse_256_peak_bytes": 7249920
+  }
+}

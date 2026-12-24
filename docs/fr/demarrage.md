@@ -1,8 +1,23 @@
 # Démarrer avec Bazig
 
-<!-- source-sha256: d6880ee69239495e7d3e111f1351c1c42870069101fb2d8eaf6069c7da2a0f4f -->
+<!-- source-sha256: 00fd441e3836d075eb3736f974b1569db64147b8266cb7a2b67c33c4d5726e27 -->
 
 Bazig est un framework web full-stack pour Zig 0.17.1. Le [statut du projet](../../README.md#statut) précise les fonctionnalités prises en charge et les limites de la version 0.1.0.
+
+[Documentation](https://www.bazig.tech/fr/docs) · [Référence API](https://www.bazig.tech/api) · [Mesures de performance](../engineering/benchmarking.md) · [Compatibilité](compatibilite.md) · [llms.txt](https://www.bazig.tech/llms.txt) · [Journal des modifications](../../CHANGELOG.md)
+
+## En un coup d’œil
+
+| Domaine | Détails |
+| --- | --- |
+| Compilateur | Zig 0.17.1 (une seule version de Zig prise en charge par version mineure) |
+| Plateformes | Linux x86_64 en production (`aarch64` compile), Windows 11 et Linux en développement ; macOS non pris en charge |
+| HTTP et temps réel | HTTP/1.1, `epoll` Linux optionnel, TLS OpenSSL 3 optionnel, gzip/Brotli, SSE, WebSocket |
+| Bases de données et ORM | SQLite 3.55.0 embarqué (ou `-Dsqlite=system`), PostgreSQL, MySQL 8.4/9.x et MariaDB 11.4 en Zig pur |
+| Services | Cache mémoire/SQL/Redis 7/Valkey 8, stockage local/S3, files d’attente, événements, courriel, planificateur |
+| Interfaces et API | Modèles natifs `.bz.html`, i18n, Vue 3, Inertia, contrats typés, OpenAPI 3.1, clients TypeScript |
+| Sécurité par défaut | Écoute sur `127.0.0.1`, sessions `HttpOnly`/`SameSite=Lax`/`Secure`, CSRF, Argon2id, rotation de clés |
+| Licence | MIT (0.1.0 pré-1.0) |
 
 Pour créer une application et la mettre en production, suivez le [tutoriel](tutoriel.md) puis le [guide de déploiement](deploiement.md). Retrouvez aussi les guides sur [HTTP](http.md), les [données](donnees.md), l’[authentification](identite.md), la [compatibilité](compatibilite.md), la [stabilité de l’API](stabilite-api.md) et le [dépannage](depannage.md).
 

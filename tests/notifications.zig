@@ -281,7 +281,7 @@ fn hookUrl(buf: []u8, h: *Hook) ![]const u8 {
 }
 
 test "webhooks are signed, classified and refuse private targets by default" {
-    var client: std.http.Client = .{ .io = t.io, .allocator = t.allocator };
+    var client: services.HttpClient = .{ .io = t.io, .allocator = t.allocator };
     defer client.deinit();
     const secret = "0123456789abcdef0123456789abcdef";
     var hooks = notifications.Webhooks{ .client = &client, .secret = secret, .allow_private = true, .timeout_ms = 2000 };
@@ -357,7 +357,7 @@ const WebhookSweep = struct {
     clock: services.FakeClock,
     receiver: Receiver,
     server: Io.Future(anyerror!void),
-    client: std.http.Client,
+    client: services.HttpClient,
     hooks: notifications.Webhooks,
     faulty: notifications.Faulty,
     channels: [1]notifications.Channel,

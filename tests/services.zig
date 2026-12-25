@@ -353,3 +353,35 @@ test "requests carry a correlation ID to handlers and the access log" {
         try Traced.expectSame(null);
     }
 }
+
+fn replyOnce(listener: *std.Io.net.Server, io: std.Io) !void {
+    const stream = try listener.accept(io);
+    defer stream.close(io);
+    var rbuf: [1024]u8 = undefined;
+    var reader = stream.reader(io, &rbuf);
+    while (try reader.interface.takeDelimiter('\n')) |line| if (std.mem.eql(u8, line, "\r")) break;
+    _ = try reader.interface.take("body".len);
+    var writer = stream.writer(io, &.{});
+    try writer.interface.writeAll("HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\nok");
+    _ = try reader.interface.discardRemaining();
+}
+
+test "the HTTP client keeps the connection after a request with a body" {
+    const io = t.io;
+    var listener = try (try std.Io.net.IpAddress.parseIp4("127.0.0.1", 0)).listen(io, .{});
+    defer listener.deinit(io);
+    var server = try io.concurrent(replyOnce, .{ &listener, io });
+    defer server.cancel(io) catch {};
+    var client: svc.HttpClient = .{ .allocator = t.allocator, .io = io };
+    defer client.deinit();
+    var url_buf: [64]u8 = undefined;
+    const url = try std.fmt.bufPrint(&url_buf, "http://127.0.0.1:{d}/", .{listener.socket.address.getPort()});
+    {
+        var req = try client.request(.POST, try .parse(url), .{});
+        defer req.deinit();
+        var body = "body".*;
+        try req.sendBodyComplete(&body);
+        _ = try req.receiveHead(&.{});
+    }
+    try t.expectEqual(1, client.connection_pool.free_len);
+}

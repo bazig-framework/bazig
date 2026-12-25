@@ -133,11 +133,18 @@ pub fn build(b: *std.Build) void {
     test_view.dependOn(&b.addRunArtifact(view_tests).step);
     test_view.dependOn(&b.addRunArtifact(compiler_tests).step);
 
+    const services = b.addModule("bazig_services", .{
+        .root_source_file = b.path("src/services/root.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{},
+    });
+    bazig.addImport("bazig_services", services);
     const db = b.addModule("bazig_db", .{
         .root_source_file = b.path("src/db/root.zig"),
         .target = target,
         .optimize = optimize,
-        .imports = &.{.{ .name = "bazig", .module = bazig }},
+        .imports = &.{ .{ .name = "bazig", .module = bazig }, .{ .name = "bazig_services", .module = services } },
     });
 
     const postgres = b.addModule("bazig_postgres", .{
@@ -274,13 +281,6 @@ pub fn build(b: *std.Build) void {
     const run_db = b.addRunArtifact(db_tests);
     b.step("test-sqlite", "Test the optional SQLite module").dependOn(&run_db.step);
 
-    const services = b.addModule("bazig_services", .{
-        .root_source_file = b.path("src/services/root.zig"),
-        .target = target,
-        .optimize = optimize,
-        .imports = &.{},
-    });
-    bazig.addImport("bazig_services", services);
     const services_tests = b.addTest(.{ .root_module = b.createModule(.{
         .root_source_file = b.path("tests/services.zig"),
         .target = target,
@@ -291,7 +291,21 @@ pub fn build(b: *std.Build) void {
         },
     }) });
     const run_services = b.addRunArtifact(services_tests);
-    b.step("test-services", "Test services").dependOn(&run_services.step);
+    const tls_client_tests = b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("src/services/tls_client.zig"),
+        .target = target,
+        .optimize = optimize,
+    }) });
+    const tls_chain_tests = b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("tests/tls_client.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{.{ .name = "bazig_services", .module = services }},
+    }) });
+    const test_services = b.step("test-services", "Test services");
+    test_services.dependOn(&run_services.step);
+    test_services.dependOn(&b.addRunArtifact(tls_client_tests).step);
+    test_services.dependOn(&b.addRunArtifact(tls_chain_tests).step);
 
     const storage = b.addModule("bazig_storage", .{
         .root_source_file = b.path("src/storage/root.zig"),
@@ -903,7 +917,7 @@ pub fn build(b: *std.Build) void {
     test_http.dependOn(&b.addRunArtifact(tests).step);
     test_step.dependOn(test_http);
     test_step.dependOn(&run_db_core.step);
-    test_step.dependOn(&run_services.step);
+    test_step.dependOn(test_services);
     test_step.dependOn(&run_storage.step);
     test_step.dependOn(&run_cache.step);
     test_step.dependOn(&run_redis.step);

@@ -1,4 +1,5 @@
 const std = @import("std");
+const HttpClient = @import("bazig_services").HttpClient;
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
 const Bytes = []const u8;
@@ -7,7 +8,7 @@ const root = @import("root.zig");
 const Webhooks = @This();
 const HostName = Io.net.HostName;
 
-client: *std.http.Client,
+client: *HttpClient,
 /// At least 32 bytes.
 secret: Bytes,
 timeout_ms: u32 = 10_000,
@@ -89,7 +90,7 @@ fn post(w: *Webhooks, uri: std.Uri, body: []u8, headers: []const std.http.Header
 
 /// Resolves the host once, refuses it when any address is private and connects to the first
 /// address, with TLS and the pool keyed on the name, so a second lookup cannot change the target.
-fn connect(w: *Webhooks, uri: std.Uri) !*std.http.Client.Connection {
+fn connect(w: *Webhooks, uri: std.Uri) !*HttpClient.Connection {
     const client = w.client;
     const io = client.io;
     const tls = std.ascii.eqlIgnoreCase(uri.scheme, "https");
@@ -126,7 +127,7 @@ fn connect(w: *Webhooks, uri: std.Uri) !*std.http.Client.Connection {
 
 /// `connectTcpOptions` handshakes before `request` would load the root certificates, so load
 /// them first, as `request` does.
-fn loadRoots(client: *std.http.Client) !void {
+fn loadRoots(client: *HttpClient) !void {
     const io = client.io;
     {
         try client.ca_bundle_lock.lockShared(io);

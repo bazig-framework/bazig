@@ -7,6 +7,9 @@ pub const Registry = @import("registry.zig").Registry;
 pub const health = @import("health.zig");
 pub const correlation = @import("correlation.zig");
 pub const redacted = @import("redact.zig").redacted;
+/// `std.http.Client`, except that https refuses a certificate not issued by a certificate authority.
+pub const HttpClient = @import("http_client.zig");
+pub const TlsClient = @import("tls_client.zig"); // internal
 
 pub const Runtime = struct {
     gpa: std.mem.Allocator,

@@ -1292,6 +1292,7 @@ pub const Registry = @import("registry.zig").Registry;
 pub const health = @import("health.zig");
 pub const correlation = @import("correlation.zig");
 pub const redacted = @import("redact.zig").redacted;
+pub const HttpClient = @import("http_client.zig");
 pub const Runtime = struct
     pub fn init(gpa: std.mem.Allocator, io: std.Io) Runtime
 pub const Limits = struct
@@ -1347,6 +1348,83 @@ pub fn generate(io: std.Io, buf: *[24]u8) []const u8
 pub fn redacted(value: anytype) Redacted(@TypeOf(value))
 pub fn Redacted(comptime T: type) type
         pub fn format(self: @This(), w: *std.Io.Writer) std.Io.Writer.Error!void
+# src/services/http_client.zig
+pub const disable_tls = std.options.http_disable_tls;
+pub const ConnectionPool = struct
+    pub const Criteria = struct
+    pub fn findConnection(pool: *ConnectionPool, io: Io, criteria: Criteria) Io.Cancelable!?*Connection
+    pub fn acquireUnsafe(pool: *ConnectionPool, connection: *Connection) void
+    pub fn acquire(pool: *ConnectionPool, io: Io, connection: *Connection) Io.Cancelable!void
+    pub fn release(pool: *ConnectionPool, connection: *Connection, io: Io) void
+    pub fn addUsed(pool: *ConnectionPool, io: Io, connection: *Connection) Io.Cancelable!void
+    pub fn resize(pool: *ConnectionPool, io: Io, new_size: usize) Io.Cancelable!void
+    pub fn deinit(pool: *ConnectionPool, io: Io) void
+pub const Protocol = enum
+    pub fn fromScheme(scheme: []const u8) ?Protocol
+    pub fn fromUri(uri: Uri) ?Protocol
+pub const Connection = struct
+    pub const ReadError = TlsClient.ReadError || Io.net.Stream.Reader.Error;
+    pub fn getReadError(c: *const Connection) ?ReadError
+    pub fn host(c: *Connection) HostName
+    pub fn destroy(c: *Connection, io: Io) void
+    pub fn writer(c: *Connection) *Writer
+    pub fn reader(c: *Connection) *Reader
+    pub fn flush(c: *Connection) Writer.Error!void
+    pub fn end(c: *Connection) Writer.Error!void
+pub const Response = struct
+    pub const Head = struct
+        pub const ParseError = error
+        pub fn parse(bytes: []const u8) ParseError!Head
+        pub fn iterateHeaders(h: Head) http.HeaderIterator
+    pub fn reader(response: *Response, transfer_buffer: []u8) *Reader
+    pub fn readerDecompressing(
+    pub fn bodyErr(response: *const Response) ?http.Reader.BodyError
+    pub fn iterateTrailers(response: *const Response) http.HeaderIterator
+pub const Request = struct
+    pub const default_accept_encoding: [@typeInfo(http.ContentEncoding).@"enum".field_names.len]bool = b:
+    pub const TransferEncoding = union(enum)
+    pub const Headers = struct
+        pub const Value = union(enum)
+    pub const RedirectBehavior = enum(u16)
+        pub fn init(n: u16) RedirectBehavior
+        pub fn subtractOne(rb: *RedirectBehavior) void
+        pub fn remaining(rb: RedirectBehavior) u16
+    pub fn deinit(r: *Request) void
+    pub fn sendBodiless(r: *Request) Writer.Error!void
+    pub fn sendBodilessUnflushed(r: *Request) Writer.Error!void
+    pub fn sendBody(r: *Request, buffer: []u8) Writer.Error!http.BodyWriter
+    pub fn sendBodyComplete(r: *Request, body: []u8) Writer.Error!void
+    pub fn sendBodyUnflushed(r: *Request, buffer: []u8) Writer.Error!http.BodyWriter
+    pub const ReceiveHeadError = http.Reader.HeadError || ConnectError || error
+    pub fn receiveHead(r: *Request, redirect_buffer: []u8) ReceiveHeadError!Response
+pub const Proxy = struct
+pub fn deinit(client: *Client) void
+pub fn initDefaultProxies(client: *Client, arena: Allocator, environ_map: *const std.process.Environ.Map) !void
+pub const basic_authorization = struct
+    pub const max_user_len = 255;
+    pub const max_password_len = 255;
+    pub const max_value_len = valueLength(max_user_len, max_password_len);
+    pub fn valueLength(user_len: usize, password_len: usize) usize
+    pub fn valueLengthFromUri(uri: Uri) usize
+    pub fn value(uri: Uri, out: []u8) []u8
+    pub fn write(uri: Uri, out: *Writer) Writer.Error!void
+pub const ConnectTcpError = error
+pub fn connectTcp(
+pub const ConnectTcpOptions = struct
+pub fn connectTcpOptions(client: *Client, options: ConnectTcpOptions) ConnectTcpError!*Connection
+pub const ConnectUnixError = Allocator.Error || std.posix.SocketError || error{NameTooLong} || std.posix.ConnectError || Io.Cancelable;
+pub fn connectUnix(client: *Client, path: []const u8) ConnectUnixError!*Connection
+pub fn connectProxied(
+pub const ConnectError = ConnectTcpError || RequestError;
+pub fn connect(
+pub const RequestError = ConnectTcpError || error
+pub const RequestOptions = struct
+pub fn request(
+pub const FetchOptions = struct
+    pub const Location = union(enum)
+pub const FetchResult = struct
+pub const FetchError = Uri.ParseError || RequestError || Request.ReceiveHeadError || error
+pub fn fetch(client: *Client, options: FetchOptions) FetchError!FetchResult
 # src/sqlite/root.zig
 pub const Value = bazig_db.Value;
 pub const Error = error{ Busy, OutOfMemory, Constraint, ValueTooLarge, Sqlite };
@@ -1473,7 +1551,7 @@ pub fn deleteObject(self: *Faulty, key: []const u8) !void
 # src/storage/s3.zig
 pub const Config = struct
     pub fn validate(c: Config) !void
-pub fn init(client: *std.http.Client, clock: Clock, cfg: Config) !S3
+pub fn init(client: *HttpClient, clock: Clock, cfg: Config) !S3
 pub fn signedUrl(self: S3, gpa: Allocator, method: Method, key: Bytes, seconds: u32) ![]u8
 pub fn disk(self: *S3) storage.Disk
 pub fn metadata(self: S3, key: Bytes) !storage.Metadata

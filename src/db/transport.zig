@@ -1,8 +1,8 @@
-//! Heap-allocating `Transport` guarantees that internal reader/writer and `tls.Client` pointers
+//! Heap-allocating `Transport` guarantees that internal reader/writer and `TlsClient` pointers
 //! remain valid when a driver's `Connection` handle is moved into a `Pool`.
 const std = @import("std");
 const Io = std.Io;
-const tls = std.crypto.tls;
+const TlsClient = @import("bazig_services").TlsClient;
 const Certificate = std.crypto.Certificate;
 
 pub const SslMode = enum {
@@ -21,7 +21,7 @@ pub const Transport = struct {
     tls_out: ?[]u8 = null,
     ca_bundle: ?Certificate.Bundle = null,
     ca_lock: Io.RwLock = .init,
-    tls_client: ?tls.Client = null,
+    tls_client: ?TlsClient = null,
 
     pub fn connect(gpa: std.mem.Allocator, io: Io, host: []const u8, port: u16, timeout_ms: u32, allow_tls: bool) !*Transport {
         // Zig 0.17.1's Threaded backend panics when ConnectOptions.timeout != .none on both Windows and POSIX.
@@ -37,7 +37,7 @@ pub const Transport = struct {
         errdefer stream.close(io);
         disableNagle(stream);
 
-        const buf_len: usize = if (allow_tls) tls.Client.min_buffer_len else 8192;
+        const buf_len: usize = if (allow_tls) TlsClient.min_buffer_len else 8192;
         const raw_in = try gpa.alloc(u8, buf_len);
         errdefer gpa.free(raw_in);
         const raw_out = try gpa.alloc(u8, buf_len);
@@ -56,9 +56,9 @@ pub const Transport = struct {
     pub fn upgradeTls(t: *Transport, gpa: std.mem.Allocator, io: Io, host: []const u8, mode: SslMode) !void {
         if (mode == .disable) return;
         try t.stream_writer.interface.flush();
-        const tls_in = try gpa.alloc(u8, tls.Client.min_buffer_len);
+        const tls_in = try gpa.alloc(u8, TlsClient.min_buffer_len);
         errdefer gpa.free(tls_in);
-        const tls_out = try gpa.alloc(u8, tls.Client.min_buffer_len);
+        const tls_out = try gpa.alloc(u8, TlsClient.min_buffer_len);
         errdefer gpa.free(tls_out);
 
         const now = Io.Clock.real.now(io);
@@ -73,9 +73,9 @@ pub const Transport = struct {
             t.ca_bundle = null;
         };
 
-        var entropy: [tls.Client.Options.entropy_len]u8 = undefined;
+        var entropy: [TlsClient.Options.entropy_len]u8 = undefined;
         io.random(&entropy);
-        const client = try tls.Client.init(&t.stream_reader.interface, &t.stream_writer.interface, .{
+        const client = try TlsClient.init(&t.stream_reader.interface, &t.stream_writer.interface, .{
             .host = if (mode == .verify_full) .{ .explicit = host } else .no_verification,
             .ca = if (mode == .verify_full) .{ .bundle = .{
                 .gpa = gpa,

@@ -185,7 +185,7 @@ const config = storage.S3.Config{
 
 fn signedUrl(gpa: std.mem.Allocator) !void {
     var clock = services.FakeClock.init(1704067200000);
-    var client: std.http.Client = .{ .io = t.io, .allocator = gpa };
+    var client: services.HttpClient = .{ .io = t.io, .allocator = gpa };
     defer client.deinit();
     const s3 = try storage.S3.init(&client, clock.clock(), config);
     const url = try s3.signedUrl(gpa, .GET, "a b/+%", 900);
@@ -218,7 +218,7 @@ const Step = struct {
 const Fixture = struct {
     listener: Io.net.Server,
     done: Io.Event = .unset,
-    client: std.http.Client = .{ .allocator = t.allocator, .io = t.io },
+    client: services.HttpClient = .{ .allocator = t.allocator, .io = t.io },
     clock: services.FakeClock = .init(1704067200000),
     endpoint: [64]u8 = undefined,
 
@@ -382,7 +382,7 @@ test "disposable MinIO disk contract, multipart, pagination and presigned GET" {
     const port = env.get("BAZIG_TEST_MINIO_PORT") orelse return error.SkipZigTest;
     const endpoint = try std.fmt.allocPrint(t.allocator, "http://127.0.0.1:{d}", .{try std.fmt.parseInt(u16, port, 10)});
     defer t.allocator.free(endpoint);
-    var http: std.http.Client = .{ .allocator = t.allocator, .io = t.io };
+    var http: services.HttpClient = .{ .allocator = t.allocator, .io = t.io };
     defer http.deinit();
     var s3 = try storage.S3.init(&http, services.Clock.system(t.io), .{
         .endpoint = endpoint,

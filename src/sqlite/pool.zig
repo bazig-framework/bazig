@@ -92,7 +92,7 @@ fn acquireInner(pool: *Pool) !Connection {
     return conn;
 }
 
-/// Return the connection and finalize all its outstanding statements. Do not use
+/// Return the connection and reset all its outstanding statements. Do not use
 /// or deinit rows after release. Failed rollbacks discard the connection.
 pub fn release(pool: *Pool, conn: Connection) void {
     if (conn.faults) |faults| faults.transaction(conn.db().ptr, null);

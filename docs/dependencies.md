@@ -1,6 +1,6 @@
 # Dependency inventory
 
-Bazig keeps its core on the Zig standard library. This page lists everything else a Bazig build, generated application or deployment pulls in, as of 0.1.0. Update it with every dependency change. [SECURITY.md](../SECURITY.md) explains how to report a vulnerability.
+Bazig keeps its core on the Zig standard library. This page lists everything else a Bazig build, generated application or deployment pulls in, as of 0.1.1. Update it with every dependency change. [SECURITY.md](../SECURITY.md) explains how to report a vulnerability.
 
 ## Toolchain and standard library
 

@@ -61,7 +61,7 @@ class Projects(unittest.TestCase):
         return result.stdout
 
     def test_scaffolding(self):
-        self.assertEqual("Bazig 0.1.0\n", self.cli("--version"))
+        self.assertEqual("Bazig 0.1.1\n", self.cli("--version"))
         self.cli("new", "../invalid", ok=False)
         self.cli("new", "one", "--unknown", ok=False)
         self.assertFalse((self.cwd / "one").exists())

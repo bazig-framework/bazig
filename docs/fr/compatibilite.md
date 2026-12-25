@@ -1,8 +1,8 @@
 # Compatibilité
 
-<!-- source-sha256: 26e88bc40dd65e773ce74abb1c7f9524171fd85ef3d67845e494a06ca6f8dd54 -->
+<!-- source-sha256: 3fb90c9cb18e5e8a3a8583e0971c06de57e00ec29c764ea3b3ee510faae3a0b9 -->
 
-Bazig prend en charge une seule version de Zig par version mineure. Bazig 0.1.0 prend en charge Zig 0.17.1.
+Bazig prend en charge une seule version de Zig par version mineure. Bazig 0.1.1 prend en charge Zig 0.17.1.
 
 | Domaine | Versions prises en charge | Vérification (2026-12-18) |
 | --- | --- | --- |

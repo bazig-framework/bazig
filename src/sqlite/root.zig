@@ -11,6 +11,8 @@ const Stmt = opaque {};
 const transient: isize = -1;
 const open_readwrite = 0x2;
 const open_create = 0x4;
+// A connection never serves two threads at once, so SQLite need not lock it on every call.
+const open_nomutex = 0x8000;
 
 extern fn sqlite3_open_v2([*:0]const u8, *?*Db, c_int, ?[*:0]const u8) c_int;
 extern fn sqlite3_close_v2(*Db) c_int;
@@ -139,7 +141,7 @@ pub const Connection = struct {
     pub fn open(path: [:0]const u8, options: OpenOptions) !Connection {
         if (std.mem.findScalar(u8, path, 0) != null) return error.InvalidPath;
         var handle: ?*Db = null;
-        if (sqlite3_open_v2(path.ptr, &handle, open_readwrite | open_create, null) != 0) {
+        if (sqlite3_open_v2(path.ptr, &handle, open_readwrite | open_create | open_nomutex, null) != 0) {
             if (handle) |ptr| _ = sqlite3_close_v2(ptr);
             return error.OpenFailed;
         }

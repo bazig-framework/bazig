@@ -152,7 +152,7 @@ pub const Entry = struct {
         return .{ .socket = .{ .handle = e.fd, .address = e.peerAddress() } };
     }
 
-    /// Copy any parked partial bytes and perform a non-blocking read into `buf`.
+    /// The result counts the parked partial bytes, which come first in `buf`.
     pub fn read(e: *Entry, buf: []u8) !usize {
         const partial: []const u8 = if (e.extra) |x| x.partial else &.{};
         const n = partial.len;
@@ -169,7 +169,7 @@ pub const Entry = struct {
         }
     }
 
-    /// Non-blocking raw socket read (used by TLS to pull ciphertext without touching `partial`).
+    /// For TLS: the bytes are ciphertext, while `partial` holds plaintext.
     pub fn readRaw(e: *const Entry, buf: []u8) !usize {
         while (true) {
             const rc = linux.recvfrom(e.fd, buf.ptr, buf.len, linux.MSG.DONTWAIT, null, null);
@@ -227,8 +227,7 @@ pub const BoundListener = struct {
     address: net.IpAddress,
 };
 
-/// Create a non-blocking listening socket with SO_REUSEPORT (when shared) and TCP_NODELAY
-/// (inherited by accepted sockets on Linux).
+/// Accepted sockets inherit TCP_NODELAY on Linux.
 pub fn openListener(address: net.IpAddress, reuse_address: bool, reuse_port: bool, backlog: u32) !BoundListener {
     const is_ip6 = address == .ip6;
     const domain: u32 = if (is_ip6) linux.AF.INET6 else linux.AF.INET;
@@ -386,13 +385,13 @@ fn startWriting(p: *Poll, e: *Entry, suspended: bool) !void {
     if (!suspended) try p.modifyWatch(e, linux.EPOLL.IN | linux.EPOLL.OUT | linux.EPOLL.ET);
 }
 
-/// Send `size` bytes of `file`, which stays the caller's, as the socket takes them.
-pub fn queueFile(p: *Poll, e: *Entry, file: Io.File, size: u64, suspended: bool) !void {
+/// Send bytes `start..end` of `file`, which stays the caller's, as the socket takes them.
+pub fn queueFile(p: *Poll, e: *Entry, file: Io.File, start: u64, end: u64, suspended: bool) !void {
     const x = try p.ensureExtra(e);
     if (x.file != null) return error.WriteFailed;
     const rc = linux.fcntl(file.handle, linux.F.DUPFD_CLOEXEC, 0);
     if (linux.errno(rc) != .SUCCESS) return error.SystemResources;
-    x.file = .{ .file = .{ .handle = @intCast(rc), .flags = file.flags }, .end = size, .body = true };
+    x.file = .{ .file = .{ .handle = @intCast(rc), .flags = file.flags }, .pos = start, .end = end, .body = true };
     try p.startWriting(e, suspended);
 }
 
@@ -485,7 +484,6 @@ pub fn suspendWatch(p: *Poll, e: *Entry) !void {
         return error.EpollRegistrationFailed;
 }
 
-/// Drain up to 128 incoming connections from this worker's listener without blocking.
 pub fn acceptBurst(p: *Poll, now_ns: i64) void {
     for (0..128) |_| {
         var sa: linux.sockaddr.storage = undefined;
@@ -823,8 +821,7 @@ pub fn park(p: *Poll, e: *Entry, partial: []const u8, suspended: bool) !void {
     if (suspended) try p.watch(e, events) else if (e.flags.pending_read and !e.flags.writing and !e.flags.deferred) try p.modifyWatch(e, events);
 }
 
-/// Drain pending backpressured outbound bytes on EPOLLOUT. Returns false when the connection
-/// should be closed.
+/// Returns false when the connection should be closed.
 pub fn flushPending(p: *Poll, e: *Entry) bool {
     const x = e.extra orelse return true;
     const until_ns = nowNs() + turn_ns;
@@ -939,7 +936,6 @@ pub const Writer = struct {
         const buffered = w.buffered();
         w.end = 0;
 
-        // Fast path: combine buffered + single non-empty slice into one sendmsg when not backpressured.
         if (!self.entry.flags.writing and buffered.len > 0 and data.len == 1 and splat == 1 and data[0].len > 0) {
             var iov = [2]std.posix.iovec_const{
                 .{ .base = buffered.ptr, .len = buffered.len },

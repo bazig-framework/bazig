@@ -152,7 +152,7 @@ try stream.end();
 
 `ctx.beginHtml` streams a chunked page in bounded memory. `ctx.html(bytes)` sends a complete one. Both use the current status and cookie, and add `cache-control: no-store`, `x-content-type-options: nosniff` and `x-frame-options: DENY`. Once streaming starts, an error closes the connection rather than sending an error page.
 
-`ctx.cookie(name)` returns the first raw request cookie with that name. `ctx.soleCookie(name)` returns it only when the request carries exactly one, which credentials should use. `ctx.setCookie(value)` attaches one `Set-Cookie` header to the next reply and copies the value. A later call replaces it.
+`ctx.cookie(name)` returns the first raw request cookie with that name. `ctx.soleCookie(name)` returns it only when the request carries exactly one, which credentials should use. `ctx.setCookie(value)` copies the value and adds it to the next reply. A later call for the same cookie name replaces it.
 
 ## Sessions and sign-in
 
@@ -180,11 +180,11 @@ Render `session.csrf` in a hidden `_csrf` field of every form that changes data,
 
 `db.auth.register` accepts usernames of 3–40 ASCII letters, digits, `_` or `-`, unique regardless of case, and passwords of 12–256 bytes. Passwords use Argon2id with OWASP parameters. Each hash or verification allocates about 19 MiB from the `Browser` allocator, so peak memory grows with concurrent sign-ins. An unknown username verifies a fixed dummy hash, so both failures cost about the same time.
 
-`bazig.testing.Browser` sends back the last cookie the application set, as one browser tab would. The template's tests in `src/routes.zig` show the full flow.
+`bazig.testing.Browser` sends back the cookies the application set, by name and whatever their path, as one browser tab would. The template's tests in `src/routes.zig` show the full flow.
 
 ## Limits
 
 - The SQLite web template keeps its original session API. Use the [identity starter](identity.md) for rate limiting, registration, recovery, remember-me and roles.
 - Sessions have an absolute lifetime and do not slide with activity.
-- One `Set-Cookie` header per reply. Repeated form keys such as checkbox groups are rejected.
+- Repeated form keys such as checkbox groups are rejected.
 - Deployment verification ran as a user-level systemd service under WSL2; see [deployment](deployment.md#what-was-verified).

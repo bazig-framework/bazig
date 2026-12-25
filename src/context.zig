@@ -153,7 +153,7 @@ pub fn validateJson(ctx: *Context, comptime T: type) !?T {
     return @import("validation.zig").read(ctx, T);
 }
 
-/// Decode an `application/x-www-form-urlencoded` body into request storage.
+/// Null once it has replied 415 or 400. The form lives in request storage.
 pub fn form(ctx: *Context) !?forms.Form {
     var media = std.mem.splitScalar(u8, ctx.header("content-type") orelse "", ';');
     if (!std.ascii.eqlIgnoreCase(std.mem.trim(u8, media.first(), " \t"), "application/x-www-form-urlencoded")) {
@@ -169,7 +169,7 @@ pub fn form(ctx: *Context) !?forms.Form {
     };
 }
 
-/// Decode the query string into request storage with the same rules as forms.
+/// Null once it has replied 400. The parameters live in request storage.
 pub fn queryParams(ctx: *Context) !?forms.Form {
     return forms.parse(ctx.allocator(), ctx.query) catch |err| {
         if (err == error.OutOfMemory) return err;
@@ -243,12 +243,18 @@ pub fn soleCookie(ctx: *const Context, name: []const u8) ?[]const u8 {
     return found;
 }
 
-/// The context copies the value into request storage.
+/// Add a header to the reply, or replace the one set earlier under this name. Works from middleware
+/// too. The context copies both slices into request storage. See `Response.set` for precedence.
+pub fn setHeader(ctx: *Context, name: []const u8, value: []const u8) !void {
+    try ctx.response.set(try ctx.allocator().dupe(u8, name), try ctx.allocator().dupe(u8, value));
+}
+
+/// Add a cookie to the reply, or replace the one set earlier under its name. The context copies the
+/// value into request storage.
 pub fn setCookie(ctx: *Context, value: []const u8) !void {
-    if (ctx.response.committed) return error.ResponseCommitted;
     if (value.len == 0 or value.len > 4096) return error.InvalidCookie;
     for (value) |c| if (c < 32 or c > 126) return error.InvalidCookie;
-    ctx.response.cookie = try ctx.allocator().dupe(u8, value);
+    try ctx.response.set("set-cookie", try ctx.allocator().dupe(u8, value));
 }
 
 /// Borrowed from the request head.
@@ -280,9 +286,9 @@ pub fn redirect(ctx: *Context, location: []const u8) !void {
 /// `epoll`, request storage is reset when the handler returns, so `state` must not borrow request
 /// slices (`ctx.allocator()`, `ctx.head`, `ctx.body`, `ctx.query`, `ctx.param`, `ctx.header`) or
 /// own heap pointers: `callback` is not invoked if the client disconnects or the server stops
-/// first. Inside an `epoll` callback, `ctx.head`, `ctx.query` and `ctx.body` are empty, `ctx.route`
-/// carries only the matched pattern, and outer middleware have already returned. `ctx.status`, the
-/// cookie and the other reply fields set before deferring are copied and kept. On the threaded
+/// first. Inside an `epoll` callback, `ctx.head`, `ctx.query` and `ctx.body` hold nothing, `ctx.route`
+/// carries only the matched pattern, and outer middleware have already returned. `ctx.status`,
+/// cookies, headers and the other reply fields set before deferring are copied and kept. On the threaded
 /// backend this waits cooperatively on `ctx.io` before invoking `callback`.
 ///
 /// Returns `error.ResponseCommitted` if a reply or deferral already started, `error.OutOfMemory`
@@ -316,7 +322,7 @@ pub fn deferAfter(
             .correlation_id = ctx.correlation_id,
             .reply = .{
                 .status = ctx.status,
-                .cookie = ctx.response.cookie,
+                .headers = ctx.response.added[0..ctx.response.added_len],
                 .retry_after = ctx.response.retry_after,
                 .content_security_policy = ctx.response.content_security_policy,
                 .bearer_challenge = ctx.response.bearer_challenge,

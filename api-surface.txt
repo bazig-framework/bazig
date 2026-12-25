@@ -63,6 +63,7 @@ pub const TrustedProxies = struct
     pub fn contains(list: *const TrustedProxies, address: IpAddress) bool
     pub fn client(list: *const TrustedProxies, head: []const u8, peer: IpAddress) IpAddress
 # src/application.zig
+pub const Cors = @import("cors.zig").Options;
 pub const Service = struct
 pub fn typeId(comptime T: type) *const anyopaque
 pub fn provide(app: *Application, ptr: anytype) !void
@@ -80,11 +81,16 @@ pub fn websocket(app: *Application, pattern: []const u8, name: []const u8, limit
 pub fn operation(app: *Application, comptime C: type, comptime handler: fn (*Context, C.Input) anyerror!C.Response) !void
 pub fn uploadOperation(app: *Application, comptime C: type, limits: @import("multipart.zig").Limits, comptime handler: fn (*Context, C.Input) anyerror!C.Response) !void
 pub fn describeProblems(app: *Application, hook: contract.Describe) !void
+pub fn onError(app: *Application, handler: routing.Handler) !void
+pub fn cors(app: *Application, options: Cors) !void
 pub const Group = struct
     pub fn named(g: Group, method: std.http.Method, pattern: []const u8, name: []const u8, handler: routing.Handler) !void
 pub fn group(app: *Application, prefix: []const u8) !Group
 pub fn url(app: *const Application, out: *std.Io.Writer, name: []const u8, params: []const routing.Param) !void
 pub fn writeRoutes(app: *const Application, out: *std.Io.Writer) !void
+# src/cors.zig
+pub const Options = struct
+    pub fn validate(o: Options) error{InvalidOrigin}!void
 # src/multipart.zig
 pub const Limits = struct
 pub const Options = struct
@@ -146,6 +152,7 @@ pub fn sse(ctx: *Context) !?@import("sse.zig").Stream
 pub fn websocket(ctx: *Context, state: anytype, comptime on: @import("websocket.zig").Handlers(@TypeOf(state))) !?@import("websocket.zig").Socket
 pub fn cookie(ctx: *const Context, name: []const u8) ?[]const u8
 pub fn soleCookie(ctx: *const Context, name: []const u8) ?[]const u8
+pub fn setHeader(ctx: *Context, name: []const u8, value: []const u8) !void
 pub fn setCookie(ctx: *Context, value: []const u8) !void
 pub fn signedCookie(ctx: *const Context, keys: *const Keyring, name: []const u8) ?[]const u8
 pub fn setSignedCookie(ctx: *Context, keys: *const Keyring, name: []const u8, value: []const u8, attributes: []const u8) !void
@@ -167,6 +174,8 @@ pub fn writePath(out: *std.Io.Writer, pattern: []const u8, params: []const Param
 # src/http.zig
 pub const Response = struct
     pub const max_extra_headers = 8;
+    pub const max_set_headers = 16;
+    pub fn set(res: *Response, name: []const u8, value: []const u8) !void
     pub fn begin(res: *Response, status: http.Status, content_type: []const u8, buffer: []u8) !http.BodyWriter
     pub fn beginWithHeaders(
     pub fn beginEvents(res: *Response) !void

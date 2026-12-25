@@ -11,6 +11,7 @@ test {
     _ = @import("network.zig");
     _ = @import("developer.zig");
     _ = @import("web.zig");
+    _ = @import("replies.zig");
     _ = @import("html.zig");
     _ = @import("upload.zig");
     _ = @import("sse.zig");

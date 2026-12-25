@@ -206,20 +206,71 @@ test "release rolls back a transaction left open" {
 }
 
 extern fn sqlite3_next_stmt(*anyopaque, ?*anyopaque) ?*anyopaque;
+extern fn sqlite3_stmt_busy(*anyopaque) c_int;
 
-test "release finalizes abandoned statements at every stage" {
+test "release resets abandoned statements at every stage" {
     var pool = try db.Pool.init(t.allocator, t.io, ":memory:", .{ .size = 1 });
     defer pool.deinit();
     for (0..5) |_| {
         const conn = try pool.acquire();
         defer pool.release(conn);
-        try t.expect(sqlite3_next_stmt(conn.handle, null) == null);
+        var stmt = sqlite3_next_stmt(conn.handle, null);
+        while (stmt) |s| : (stmt = sqlite3_next_stmt(conn.handle, s)) try t.expectEqual(0, sqlite3_stmt_busy(s));
         _ = try conn.query("SELECT 1", &.{});
         var done = try conn.db().query("SELECT 2 WHERE 0", &.{});
         try t.expect(!try done.next());
         var active = try conn.db().query("SELECT 3 UNION ALL SELECT 4", &.{});
         try t.expect(try active.next());
     }
+}
+
+test "pooled statements are reused without leaking state" {
+    var pool = try db.Pool.init(t.allocator, t.io, ":memory:", .{ .size = 1 });
+    defer pool.deinit();
+    const conn = try pool.acquire();
+    defer pool.release(conn);
+    try conn.exec("CREATE TABLE tags(id INTEGER PRIMARY KEY, name TEXT UNIQUE)", &.{});
+    const insert = "INSERT INTO tags(name) VALUES(?)";
+    for ([_][]const u8{ "a", "b" }) |name| try conn.exec(insert, &.{.{ .text = name }});
+    try t.expectError(error.Constraint, conn.exec(insert, &.{.{ .text = "a" }}));
+    try t.expect(std.mem.find(u8, conn.errorMessage(), "UNIQUE") != null);
+    try t.expectError(error.BindingCount, conn.exec(insert, &.{}));
+    try conn.exec(insert, &.{.{ .text = "c" }});
+
+    // The same SQL twice at once needs two statements, and both start from the first row.
+    const all = "SELECT * FROM tags WHERE id >= ? ORDER BY id";
+    for (0..2) |_| {
+        var outer = try conn.query(all, &.{.{ .int = 1 }});
+        defer outer.deinit();
+        try t.expect(try outer.next());
+        var inner = try conn.query(all, &.{.{ .int = 2 }});
+        defer inner.deinit();
+        try t.expect(try inner.next());
+        try t.expectEqual(2, try inner.int(0));
+        try t.expect(try outer.next());
+        try t.expectEqual(2, try outer.int(0));
+    }
+
+    // A cached statement follows schema changes.
+    try conn.script("ALTER TABLE tags ADD COLUMN color TEXT DEFAULT 'red'");
+    var rows = try conn.query(all, &.{.{ .int = 3 }});
+    defer rows.deinit();
+    try t.expect(try rows.next());
+    try t.expectEqual(3, rows.columnCount());
+    try t.expectEqualStrings("red", try rows.text(2));
+
+    // Some pragmas only take effect while SQLite prepares them.
+    for ([_]i64{ 0, 1, 0, 1 }) |on| {
+        try conn.exec(if (on == 1) "PRAGMA foreign_keys = ON" else "PRAGMA foreign_keys = OFF", &.{});
+        try t.expectEqual(on, try count(conn, "PRAGMA foreign_keys"));
+    }
+
+    var sql: [32]u8 = undefined;
+    for (0..100) |n| try t.expectEqual(@as(i64, @intCast(n)), try count(conn, try std.fmt.bufPrintSentinel(&sql, "SELECT {d}", .{n}, 0)));
+    var stmts: usize = 0;
+    var stmt = sqlite3_next_stmt(conn.handle, null);
+    while (stmt) |s| : (stmt = sqlite3_next_stmt(conn.handle, s)) stmts += 1;
+    try t.expect(stmts <= 33);
 }
 
 test "release leaves SQLite's own full-text statements intact" {

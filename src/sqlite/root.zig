@@ -18,6 +18,8 @@ extern fn sqlite3_busy_timeout(*Db, c_int) c_int;
 extern fn sqlite3_errmsg(*Db) [*:0]const u8;
 extern fn sqlite3_prepare_v2(*Db, [*:0]const u8, c_int, *?*Stmt, *[*:0]const u8) c_int;
 extern fn sqlite3_finalize(*Stmt) c_int;
+extern fn sqlite3_reset(*Stmt) c_int;
+extern fn sqlite3_clear_bindings(*Stmt) c_int;
 extern fn sqlite3_step(*Stmt) c_int;
 extern fn sqlite3_bind_parameter_count(*Stmt) c_int;
 extern fn sqlite3_bind_int64(*Stmt, c_int, i64) c_int;
@@ -63,14 +65,55 @@ pub const OpenOptions = struct {
     foreign_keys: bool = true,
 };
 
-// sqlite3_next_stmt also exposes SQLite's own FTS statements. Only finalize
+// sqlite3_next_stmt also exposes SQLite's own FTS statements. Only recycle
 // statements returned to a borrower, including unstarted and exhausted queries.
 const Pooled = struct {
     handle: *Db,
     gpa: std.mem.Allocator,
     pending: std.DoublyLinkedList = .{},
     first: Pending = undefined,
+    /// Reset statements without bindings, the most recently used last.
+    cached: std.ArrayList(Cached),
+
+    /// `sql` belongs to `stmt`.
+    const Cached = struct { sql: []const u8, stmt: *Stmt };
+
+    fn take(self: *Pooled, sql: []const u8) ?*Stmt {
+        var i = self.cached.items.len;
+        while (i > 0) {
+            i -= 1;
+            if (std.mem.eql(u8, self.cached.items[i].sql, sql)) return self.cached.orderedRemove(i).stmt;
+        }
+        return null;
+    }
+
+    fn recycle(self: *Pooled, stmt: *Stmt) void {
+        const sql = std.mem.span(sqlite3_sql(stmt) orelse "");
+        if (!cacheable(sql)) {
+            _ = sqlite3_finalize(stmt);
+            return;
+        }
+        if (self.cached.items.len == max_cached_stmts) _ = sqlite3_finalize(self.cached.orderedRemove(0).stmt);
+        _ = sqlite3_reset(stmt);
+        _ = sqlite3_clear_bindings(stmt);
+        self.cached.appendAssumeCapacity(.{ .sql = sql, .stmt = stmt });
+    }
+
+    fn deinit(self: *Pooled) void {
+        for (self.cached.items) |entry| _ = sqlite3_finalize(entry.stmt);
+        self.cached.deinit(self.gpa);
+        self.gpa.destroy(self);
+    }
 };
+
+const max_cached_stmts = 32;
+
+/// SQLite runs some PRAGMAs while preparing them, so only these statements can be stepped again.
+fn cacheable(sql: []const u8) bool {
+    const verbs = [_][]const u8{ "SELECT", "INSERT", "UPDATE", "DELETE", "WITH", "BEGIN", "COMMIT" };
+    for (verbs) |verb| if (std.ascii.startsWithIgnoreCase(sql, verb)) return true;
+    return false;
+}
 
 const Pending = struct {
     owner: *Pooled,
@@ -78,7 +121,7 @@ const Pending = struct {
     node: std.DoublyLinkedList.Node = .{},
 
     fn finish(self: *Pending) void {
-        _ = sqlite3_finalize(self.stmt);
+        self.owner.recycle(self.stmt);
         self.owner.pending.remove(&self.node);
         if (self != &self.owner.first) self.owner.gpa.destroy(self);
     }
@@ -109,7 +152,8 @@ pub const Connection = struct {
 
     pub fn trackRows(conn: *Connection, gpa: std.mem.Allocator) !void { // internal
         const pooled = try gpa.create(Pooled);
-        pooled.* = .{ .handle = conn.handle, .gpa = gpa };
+        errdefer gpa.destroy(pooled);
+        pooled.* = .{ .handle = conn.handle, .gpa = gpa, .cached = try .initCapacity(gpa, max_cached_stmts) };
         conn.pooled = pooled;
     }
 
@@ -117,7 +161,7 @@ pub const Connection = struct {
         if (conn.faults) |faults| faults.transaction(conn.db().ptr, null);
         if (conn.pooled) |pool| {
             conn.resetRows();
-            pool.gpa.destroy(pool);
+            pool.deinit();
         }
         _ = sqlite3_close_v2(conn.handle);
         conn.* = undefined;
@@ -166,9 +210,17 @@ pub const Connection = struct {
     }
 
     pub fn exec(conn: Connection, sql: [:0]const u8, params: []const Value) !void {
+        try conn.execSlice(sql, params);
+    }
+
+    fn execSlice(conn: Connection, sql: []const u8, params: []const Value) !void {
         var rows = try conn.querySlice(sql, params);
-        defer rows.deinit();
+        defer conn.finish(rows.stmt);
         if (try rows.next()) return error.UnexpectedRows;
+    }
+
+    fn finish(conn: Connection, stmt: *Stmt) void {
+        if (conn.pooled) |pooled| pooled.recycle(stmt) else _ = sqlite3_finalize(stmt);
     }
 
     /// Run several trusted statements, ignoring any rows. Use it for migration files only and
@@ -185,7 +237,7 @@ pub const Connection = struct {
 
     fn borrowRows(conn: Connection, sql: []const u8, params: []const Value) !Rows {
         var rows = try conn.querySlice(sql, params);
-        errdefer rows.deinit();
+        errdefer conn.finish(rows.stmt);
         if (conn.pooled) |pooled| {
             const entry = if (pooled.pending.first == null) &pooled.first else try pooled.gpa.create(Pending);
             entry.* = .{ .owner = pooled, .stmt = rows.stmt };
@@ -205,18 +257,10 @@ pub const Connection = struct {
         };
     }
 
-    fn querySlice(conn: Connection, sql: []const u8, params: []const Value) !Rows {
-        if (std.mem.findScalar(u8, sql, 0) != null) return error.InvalidSql;
-        const sql_len = std.math.cast(c_int, sql.len) orelse return error.ValueTooLarge;
-        var stmt: ?*Stmt = null;
-        var tail: [*:0]const u8 = undefined;
-        const sql_ptr: [*:0]const u8 = if (sql.len == 0) "" else @ptrCast(sql.ptr);
-        try check(sqlite3_prepare_v2(conn.handle, sql_ptr, sql_len, &stmt, &tail));
-        const ptr = stmt orelse return error.InvalidSql;
-        errdefer _ = sqlite3_finalize(ptr);
-        const consumed = @intFromPtr(tail) - @intFromPtr(sql_ptr);
-        const remaining = if (consumed <= sql.len) sql[consumed..] else "";
-        if (std.mem.trim(u8, remaining, " \t\r\n").len != 0) return error.MultipleStatements;
+    fn querySlice(conn: Connection, text: []const u8, params: []const Value) !Rows {
+        const sql = std.mem.trim(u8, text, " \t\r\n");
+        const ptr = (if (conn.pooled) |pooled| pooled.take(sql) else null) orelse try conn.prepare(sql);
+        errdefer conn.finish(ptr);
         if (params.len != sqlite3_bind_parameter_count(ptr)) return error.BindingCount;
         for (params, 1..) |param, n| {
             const i: c_int = @intCast(n);
@@ -236,6 +280,21 @@ pub const Connection = struct {
             });
         }
         return .{ .stmt = ptr };
+    }
+
+    fn prepare(conn: Connection, sql: []const u8) !*Stmt {
+        if (std.mem.findScalar(u8, sql, 0) != null) return error.InvalidSql;
+        const sql_len = std.math.cast(c_int, sql.len) orelse return error.ValueTooLarge;
+        var stmt: ?*Stmt = null;
+        var tail: [*:0]const u8 = undefined;
+        const sql_ptr: [*:0]const u8 = if (sql.len == 0) "" else @ptrCast(sql.ptr);
+        try check(sqlite3_prepare_v2(conn.handle, sql_ptr, sql_len, &stmt, &tail));
+        const ptr = stmt orelse return error.InvalidSql;
+        errdefer _ = sqlite3_finalize(ptr);
+        const consumed = @intFromPtr(tail) - @intFromPtr(sql_ptr);
+        const remaining = if (consumed <= sql.len) sql[consumed..] else "";
+        if (std.mem.trim(u8, remaining, " \t\r\n").len != 0) return error.MultipleStatements;
+        return ptr;
     }
 
     fn scriptSlice(conn: Connection, sql: []const u8) !void {
@@ -498,9 +557,7 @@ fn dbVTable(comptime pooled: bool) *const bazig_db.Conn.VTable {
         .exec = struct {
             fn f(ptr: *anyopaque, sql: []const u8, params: []const Value) bazig_db.Error!void {
                 const conn = fromPtr(pooled, ptr);
-                var rows = conn.querySlice(sql, params) catch |err| return mapError(err);
-                defer rows.deinit();
-                if (rows.next() catch |err| return mapError(err)) return error.UnexpectedRows;
+                conn.execSlice(sql, params) catch |err| return mapError(err);
             }
         }.f,
         .script = struct {

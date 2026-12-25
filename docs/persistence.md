@@ -59,6 +59,8 @@ try tx.commit();
 
 A connection belongs to one thread at a time. Give the server a pool and let each request borrow one connection.
 
+A pooled connection keeps its 32 most recently used statements prepared, so pass values as parameters. Write a fixed `LIMIT` into the SQL instead: SQLite plans a query again each time its `LIMIT` is bound.
+
 ```zig
 pub const App = struct {
     pool: db.Pool,

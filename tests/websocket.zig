@@ -270,25 +270,25 @@ test "protocol errors close with the matching code" {
     var f: Fixture = undefined;
     try f.start(.{ .address = loopback }, .{ .max_sockets = 8 });
     defer f.deinit();
-    const Case = struct { bytes: []const u8, code: u16 };
+    const Case = struct { name: []const u8, bytes: []const u8, code: u16 };
     var close_buf: [16]u8 = undefined;
     var cases = [_]Case{
-        .{ .bytes = "\x81\x02hi", .code = 1002 }, // unmasked
-        .{ .bytes = "\xc1\x80\x00\x00\x00\x00", .code = 1002 }, // reserved bit
-        .{ .bytes = "\x83\x80\x00\x00\x00\x00", .code = 1002 }, // unknown data opcode
-        .{ .bytes = "\x8b\x80\x00\x00\x00\x00", .code = 1002 }, // unknown control opcode
-        .{ .bytes = "\x80\x80\x00\x00\x00\x00", .code = 1002 }, // continuation of nothing
-        .{ .bytes = "\x01\x80\x00\x00\x00\x00\x81\x80\x00\x00\x00\x00", .code = 1002 }, // new message inside another
-        .{ .bytes = "\x09\x80\x00\x00\x00\x00", .code = 1002 }, // fragmented ping
-        .{ .bytes = "\x89\xfe\x00\x7e", .code = 1002 }, // oversized ping
-        .{ .bytes = "\x81\xfe\x00\x05", .code = 1002 }, // length not minimal
-        .{ .bytes = "\x81\xff\xff\xff\xff\xff\xff\xff\xff\xff", .code = 1009 },
-        .{ .bytes = "\x81\x81\x00\x00\x00\x00\xff", .code = 1007 }, // invalid UTF-8
-        .{ .bytes = "\x88\x81\x00\x00\x00\x00\x03", .code = 1002 }, // one-byte close body
-        .{ .bytes = frame(&close_buf, 0x88, "\x03\xed"), .code = 1002 }, // 1005 is reserved
+        .{ .name = "unmasked", .bytes = "\x81\x02hi", .code = 1002 },
+        .{ .name = "reserved bit", .bytes = "\xc1\x80\x00\x00\x00\x00", .code = 1002 },
+        .{ .name = "unknown data opcode", .bytes = "\x83\x80\x00\x00\x00\x00", .code = 1002 },
+        .{ .name = "unknown control opcode", .bytes = "\x8b\x80\x00\x00\x00\x00", .code = 1002 },
+        .{ .name = "continuation of nothing", .bytes = "\x80\x80\x00\x00\x00\x00", .code = 1002 },
+        .{ .name = "new message inside another", .bytes = "\x01\x80\x00\x00\x00\x00\x81\x80\x00\x00\x00\x00", .code = 1002 },
+        .{ .name = "fragmented ping", .bytes = "\x09\x80\x00\x00\x00\x00", .code = 1002 },
+        .{ .name = "oversized ping", .bytes = "\x89\xfe\x00\x7e", .code = 1002 },
+        .{ .name = "length not minimal", .bytes = "\x81\xfe\x00\x05", .code = 1002 },
+        .{ .name = "message too big", .bytes = "\x81\xff\xff\xff\xff\xff\xff\xff\xff\xff", .code = 1009 },
+        .{ .name = "invalid UTF-8", .bytes = "\x81\x81\x00\x00\x00\x00\xff", .code = 1007 },
+        .{ .name = "one-byte close body", .bytes = "\x88\x81\x00\x00\x00\x00\x03", .code = 1002 },
+        .{ .name = "1005 is reserved", .bytes = frame(&close_buf, 0x88, "\x03\xed"), .code = 1002 },
     };
     for (&cases, 1..) |case, n| {
-        errdefer std.debug.print("case {d}\n", .{n});
+        errdefer std.debug.print("case: {s}\n", .{case.name});
         var c: Client = undefined;
         try c.connect(&f);
         defer c.stream.close(io);

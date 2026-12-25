@@ -67,7 +67,7 @@ pub const DeferMeta = struct { // internal
 /// What a handler set on the reply before deferring it.
 pub const DeferReply = struct { // internal
     status: http.Status = .ok,
-    cookie: ?[]const u8 = null,
+    headers: []const http.Header = &.{},
     retry_after: ?[]const u8 = null,
     content_security_policy: ?[]const u8 = null,
     bearer_challenge: bool = false,
@@ -75,18 +75,31 @@ pub const DeferReply = struct { // internal
 
     pub fn dupe(reply: DeferReply, gpa: std.mem.Allocator) !DeferReply { // internal
         var copy = reply;
-        copy.cookie = null;
+        copy.headers = &.{};
         copy.retry_after = null;
         copy.content_security_policy = null;
         errdefer copy.deinit(gpa);
-        if (reply.cookie) |value| copy.cookie = try gpa.dupe(u8, value);
+        if (reply.headers.len > 0) {
+            const list = try gpa.alloc(http.Header, reply.headers.len);
+            @memset(list, .{ .name = "", .value = "" });
+            copy.headers = list;
+            for (reply.headers, list) |from, *to| {
+                to.name = try gpa.dupe(u8, from.name);
+                to.value = try gpa.dupe(u8, from.value);
+            }
+        }
         if (reply.retry_after) |value| copy.retry_after = try gpa.dupe(u8, value);
         if (reply.content_security_policy) |value| copy.content_security_policy = try gpa.dupe(u8, value);
         return copy;
     }
 
     pub fn deinit(reply: DeferReply, gpa: std.mem.Allocator) void { // internal
-        for ([_]?[]const u8{ reply.cookie, reply.retry_after, reply.content_security_policy }) |field| if (field) |value| gpa.free(value);
+        for ([_]?[]const u8{ reply.retry_after, reply.content_security_policy }) |field| if (field) |value| gpa.free(value);
+        for (reply.headers) |h| {
+            gpa.free(h.name);
+            gpa.free(h.value);
+        }
+        gpa.free(reply.headers);
     }
 };
 
@@ -96,8 +109,8 @@ pub const DeferHook = struct { // internal
     ptr: *anyopaque,
     /// Null inside a deferred callback.
     schedule: ?*const fn (*anyopaque, u32, DeferFn, [32]u8, DeferMeta) anyerror!void,
-    /// Send this many bytes of a borrowed file once everything written so far is on the wire.
-    send_file: *const fn (*anyopaque, std.Io.File, u64) anyerror!void,
+    /// Send bytes `start..end` of a borrowed file once everything written so far is on the wire.
+    send_file: *const fn (*anyopaque, std.Io.File, start: u64, end: u64) anyerror!void,
 };
 
 pub const Response = struct {
@@ -106,9 +119,8 @@ pub const Response = struct {
     request: *http.Server.Request,
     stopping: ?*const std.Io.Event,
     committed: bool = false,
-    /// A serialized Set-Cookie value in request storage.
-    cookie: ?[]const u8 = null,
-
+    added: [max_set_headers]http.Header = undefined, // internal
+    added_len: usize = 0, // internal
     retry_after: ?[]const u8 = null,
     bearer_challenge: bool = false,
     /// A Content-Security-Policy for the reply, borrowed until it is sent.
@@ -119,29 +131,66 @@ pub const Response = struct {
     defer_hook: ?DeferHook = null, // internal
     link: ?*@import("sse.zig").Link = null, // internal
 
-    const Headers = [18]http.Header;
     pub const max_extra_headers = 8;
+    pub const max_set_headers = 16;
+    const Headers = [max_extra_headers + max_set_headers + 10]http.Header;
 
-    fn headers(res: *const Response, buf: *Headers, kind: []const u8, location: ?[]const u8) []const http.Header {
-        var n: usize = 0;
-        const add = struct {
-            fn add(list: *Headers, len: *usize, name: []const u8, value: []const u8) void {
-                list[len.*] = .{ .name = name, .value = value };
-                len.* += 1;
-            }
-        }.add;
-        add(buf, &n, "x-request-id", res.id);
-        add(buf, &n, "content-type", kind);
-        add(buf, &n, "x-content-type-options", "nosniff");
-        if (res.cookie) |value| add(buf, &n, "set-cookie", value);
-        if (res.retry_after) |value| add(buf, &n, "retry-after", value);
-        if (res.bearer_challenge) add(buf, &n, "www-authenticate", "Bearer");
-        if (location) |value| add(buf, &n, "location", value);
-        if (res.content_security_policy) |value| add(buf, &n, "content-security-policy", value);
-        const page = std.mem.startsWith(u8, kind, "text/html");
-        if (page or res.cookie != null or res.no_store) add(buf, &n, "cache-control", "no-store");
-        if (page) add(buf, &n, "x-frame-options", "DENY");
-        return buf[0..n];
+    /// Add a header to the reply, whichever call sends it. It replaces one set earlier under the
+    /// same name, except that `Vary` and differently named cookies accumulate. The arguments of the
+    /// call that sends the reply win over it, and it wins over Bazig's defaults. Both slices are
+    /// borrowed until the reply is sent; `Context.setHeader` copies them.
+    pub fn set(res: *Response, name: []const u8, value: []const u8) !void {
+        if (res.committed or res.deferred) return error.ResponseCommitted;
+        const header: http.Header = .{ .name = name, .value = value };
+        try validateHeaders(&.{header});
+        for ([_][]const u8{ "connection", "content-length", "content-type", "transfer-encoding", "x-request-id" }) |owned|
+            if (std.ascii.eqlIgnoreCase(name, owned)) return error.InvalidHeader;
+        for (res.added[0..res.added_len]) |*old| if (replaces(header, old.*)) {
+            old.* = header;
+            return;
+        };
+        if (res.added_len == res.added.len) return error.TooManyHeaders;
+        res.added[res.added_len] = header;
+        res.added_len += 1;
+    }
+
+    /// Whether `h` may be sent: replies that set a cookie stay out of shared caches.
+    fn allows(res: *const Response, h: http.Header) bool {
+        if (!std.ascii.eqlIgnoreCase(h.name, "cache-control")) return true;
+        return !res.no_store and (!hasHeader(res.added[0..res.added_len], "set-cookie") or std.ascii.findIgnoreCase(h.value, "private") != null);
+    }
+
+    /// `own` comes from the call that sends the reply. A null `kind` leaves out what describes a body.
+    fn headers(res: *const Response, buf: *Headers, kind: ?[]const u8, own: []const http.Header) []const http.Header {
+        var list: std.ArrayList(http.Header) = .initBuffer(buf);
+        list.appendAssumeCapacity(.{ .name = "x-request-id", .value = res.id });
+        if (kind) |value| list.appendAssumeCapacity(.{ .name = "content-type", .value = value });
+        for (own) |h| if (res.allows(h)) list.appendAssumeCapacity(h);
+        const added = res.added[0..res.added_len];
+        for (added) |h| if (res.allows(h) and (accumulates(h.name) or !hasHeader(list.items, h.name))) list.appendAssumeCapacity(h);
+        const page = if (kind) |value| std.mem.startsWith(u8, value, "text/html") else false;
+        const defaults = [_]?http.Header{
+            if (kind != null) .{ .name = "x-content-type-options", .value = "nosniff" } else null,
+            if (res.retry_after) |value| .{ .name = "retry-after", .value = value } else null,
+            if (res.bearer_challenge) .{ .name = "www-authenticate", .value = "Bearer" } else null,
+            if (res.content_security_policy) |value| .{ .name = "content-security-policy", .value = value } else null,
+            if (page or res.no_store or hasHeader(added, "set-cookie")) .{ .name = "cache-control", .value = "no-store" } else null,
+            if (page) .{ .name = "x-frame-options", .value = "DENY" } else null,
+        };
+        for (defaults) |default| if (default) |h| if (!hasHeader(list.items, h.name)) list.appendAssumeCapacity(h);
+        return list.items;
+    }
+
+    /// A failed reply keeps the headers set so far, except those that describe the body it replaces.
+    fn dropBodyHeaders(res: *Response) void {
+        res.no_store = true;
+        var kept: usize = 0;
+        for (res.added[0..res.added_len]) |h| {
+            if (std.ascii.startsWithIgnoreCase(h.name, "content-") and !std.ascii.startsWithIgnoreCase(h.name, "content-security-")) continue;
+            res.added[kept] = h;
+            kept += 1;
+        }
+        res.added_len = kept;
     }
 
     fn commit(res: *Response, status: http.Status) !void {
@@ -169,15 +218,9 @@ pub const Response = struct {
         try validateHeaders(additional);
         try res.commit(status);
         var buf: Headers = undefined;
-        const base = res.headers(&buf, content_type, null);
-        var len = base.len;
-        for (additional) |h| {
-            buf[len] = h;
-            len += 1;
-        }
         return res.request.respondStreaming(buffer, .{ .respond_options = .{
             .status = status,
-            .extra_headers = buf[0..len],
+            .extra_headers = res.headers(&buf, content_type, additional),
         } });
     }
 
@@ -188,7 +231,7 @@ pub const Response = struct {
         var extra: Headers = undefined;
         const out = res.request.server.out;
         try out.writeAll("HTTP/1.1 200 OK\r\n");
-        for (res.headers(&extra, "text/event-stream", null)) |h| try out.print("{s}: {s}\r\n", .{ h.name, h.value });
+        for (res.headers(&extra, "text/event-stream", &.{})) |h| try out.print("{s}: {s}\r\n", .{ h.name, h.value });
         try out.writeAll("x-accel-buffering: no\r\nconnection: close\r\n\r\n");
         try out.flush();
     }
@@ -200,8 +243,8 @@ pub const Response = struct {
         res.committed = true;
         res.request.head.keep_alive = false;
         res.request.head.expect = null;
-        const extra = [_]http.Header{ .{ .name = "x-request-id", .value = res.id }, .{ .name = "set-cookie", .value = res.cookie orelse "" } };
-        _ = try res.request.respondWebSocket(.{ .key = key, .extra_headers = extra[0..if (res.cookie == null) 1 else 2] });
+        var extra: Headers = undefined;
+        _ = try res.request.respondWebSocket(.{ .key = key, .extra_headers = res.headers(&extra, null, &.{}) });
         try res.request.server.out.flush();
     }
 
@@ -223,43 +266,61 @@ pub const Response = struct {
         try res.commit(if (match) .not_modified else .ok);
         var request = res.request.*;
         if (match) request.head.method = .HEAD;
-        try request.respond(bytes, .{ .status = res.status, .extra_headers = &.{
-            .{ .name = "x-request-id", .value = res.id },
-            .{ .name = "content-type", .value = mime },
+        var extra: Headers = undefined;
+        try request.respond(bytes, .{ .status = res.status, .extra_headers = res.headers(&extra, mime, &.{
             .{ .name = "cache-control", .value = cache },
             .{ .name = "etag", .value = etag },
-            .{ .name = "x-content-type-options", .value = "nosniff" },
-        } });
+        }) });
     }
 
+    /// Send the first `size` bytes of `file`. A 200 reply carries an entity tag made of the
+    /// modification time and size, and answers a matching `If-None-Match` with 304 and a single byte
+    /// range with 206 or 416.
     pub fn sendFile(res: *Response, io: std.Io, status: http.Status, file: std.Io.File, size: u64, kind: []const u8, cache: []const u8) !void {
-        try res.commit(status);
-        const extra = [_]http.Header{
-            .{ .name = "x-request-id", .value = res.id },
-            .{ .name = "content-type", .value = kind },
-            .{ .name = "cache-control", .value = cache },
-            .{ .name = "x-content-type-options", .value = "nosniff" },
-        };
+        const method = res.request.head.method;
+        const cache_control: http.Header = .{ .name = "cache-control", .value = cache };
+        var tag_buf: [64]u8 = undefined;
+        const tag = try std.fmt.bufPrint(&tag_buf, "\"{x}-{x}\"", .{ (try file.stat(io)).mtime.nanoseconds, size });
+        const whole = status != .ok or (method != .GET and method != .HEAD);
+        if (!whole and try res.sendNotModified(tag, &.{cache_control})) return;
+        var start: u64 = 0;
+        var end = size;
+        var range_buf: [72]u8 = undefined;
+        var own: [4]http.Header = .{ cache_control, .{ .name = "etag", .value = tag }, .{ .name = "accept-ranges", .value = "bytes" }, undefined };
+        const range = if (whole or method == .HEAD) .all else requestedRange(res.request.head_buffer, tag, size);
+        switch (range) {
+            .all => {},
+            .unsatisfiable => return res.sendWithHeaders(.range_not_satisfiable, "", "text/plain; charset=utf-8", &.{
+                .{ .name = "content-range", .value = try std.fmt.bufPrint(&range_buf, "bytes */{d}", .{size}) },
+            }),
+            .part => |part| {
+                start, end = part;
+                own[3] = .{ .name = "content-range", .value = try std.fmt.bufPrint(&range_buf, "bytes {d}-{d}/{d}", .{ start, end - 1, size }) };
+            },
+        }
+        const sent: http.Status = if (range == .part) .partial_content else status;
+        try res.commit(sent);
+        var extra: Headers = undefined;
         var buffer: [4096]u8 = undefined;
-        var body = try res.request.respondStreaming(&buffer, .{ .content_length = size, .respond_options = .{ .status = status, .extra_headers = &extra } });
+        var body = try res.request.respondStreaming(&buffer, .{ .content_length = end - start, .respond_options = .{
+            .status = sent,
+            .extra_headers = res.headers(&extra, kind, own[0..if (whole) 1 else if (range == .part) 4 else 3]),
+        } });
         // Smaller files fit in the pending buffer, which saves a descriptor per reply.
-        if (size > 1024 * 1024 and res.request.head.method != .HEAD) if (res.defer_hook) |hook| {
+        if (end - start > 1024 * 1024 and method != .HEAD) if (res.defer_hook) |hook| {
             try res.request.server.out.flush();
-            return hook.send_file(hook.ptr, file, size);
+            return hook.send_file(hook.ptr, file, start, end);
         };
         var input: [4096]u8 = undefined;
         var reader = file.reader(io, &input);
-        try reader.interface.streamExact(&body.writer, std.math.cast(usize, size) orelse return error.FileTooBig);
+        if (start != 0) try reader.seekTo(start);
+        try reader.interface.streamExact(&body.writer, std.math.cast(usize, end - start) orelse return error.FileTooBig);
         try body.end();
     }
 
     pub fn sendAs(res: *Response, status: http.Status, bytes: []const u8, kind: []const u8, location: ?[]const u8) !void {
-        try res.commit(status);
-        if (res.request.head.expect == null and res.request.server.reader.state == .ready) {
-            return res.writeFast(status, bytes, kind, location, &.{});
-        }
-        var extra: Headers = undefined;
-        try res.request.respond(bytes, .{ .status = status, .extra_headers = res.headers(&extra, kind, location) });
+        const own = [_]http.Header{.{ .name = "location", .value = location orelse "" }};
+        try res.sendOwn(status, bytes, kind, if (location == null) &.{} else &own);
     }
 
     /// All slices are borrowed until return.
@@ -271,18 +332,15 @@ pub const Response = struct {
         additional: []const http.Header,
     ) !void {
         try validateHeaders(additional);
+        try res.sendOwn(status, bytes, kind, additional);
+    }
+
+    fn sendOwn(res: *Response, status: http.Status, bytes: []const u8, kind: []const u8, own: []const http.Header) !void {
         try res.commit(status);
-        if (res.request.head.expect == null and res.request.server.reader.state == .ready) {
-            return res.writeFast(status, bytes, kind, null, additional);
-        }
-        var buf: Headers = undefined;
-        const base = res.headers(&buf, kind, null);
-        var len = base.len;
-        for (additional) |h| {
-            buf[len] = h;
-            len += 1;
-        }
-        try res.request.respond(bytes, .{ .status = status, .extra_headers = buf[0..len] });
+        if (res.request.head.expect == null and res.request.server.reader.state == .ready)
+            return res.writeFast(status, bytes, kind, own);
+        var extra: Headers = undefined;
+        try res.request.respond(bytes, .{ .status = status, .extra_headers = res.headers(&extra, kind, own) });
     }
 
     fn writeSimple200Head(dst: []u8, pos: *usize, keep_alive: bool, cl: []const u8, id: []const u8, kind: []const u8) void {
@@ -303,16 +361,15 @@ pub const Response = struct {
         status: http.Status,
         bytes: []const u8,
         kind: []const u8,
-        location: ?[]const u8,
-        additional: []const http.Header,
+        own: []const http.Header,
     ) !void {
         const out = res.request.server.out;
         var len_buf: [20]u8 = undefined;
         const cl = formatUint(&len_buf, bytes.len);
         const no_body = res.request.head.method == .HEAD or status == .no_content or status == .not_modified;
-        const simple = res.cookie == null and res.retry_after == null and !res.bearer_challenge and
-            location == null and res.content_security_policy == null and !res.no_store and
-            additional.len == 0 and !std.mem.startsWith(u8, kind, "text/html");
+        const simple = res.added_len == 0 and res.retry_after == null and !res.bearer_challenge and
+            res.content_security_policy == null and !res.no_store and
+            own.len == 0 and !std.mem.startsWith(u8, kind, "text/html");
         if (simple and kind.len <= 64 and status == .ok) {
             const need = 256 + bytes.len;
             if (out.buffer.len - out.end >= need) {
@@ -353,13 +410,7 @@ pub const Response = struct {
             try out.writeAll("\r\n");
         }
         var extra: Headers = undefined;
-        for (res.headers(&extra, kind, location)) |h| {
-            try out.writeAll(h.name);
-            try out.writeAll(": ");
-            try out.writeAll(h.value);
-            try out.writeAll("\r\n");
-        }
-        for (additional) |h| {
+        for (res.headers(&extra, kind, own)) |h| {
             try out.writeAll(h.name);
             try out.writeAll(": ");
             try out.writeAll(h.value);
@@ -377,18 +428,59 @@ pub const Response = struct {
         try validateHeaders(additional);
         if (!ifNoneMatch(res, tag)) return false;
         try res.commit(.not_modified);
+        var own: [max_extra_headers + 1]http.Header = undefined;
+        own[0] = .{ .name = "etag", .value = tag };
+        @memcpy(own[1..][0..additional.len], additional);
         var buf: Headers = undefined;
-        buf[0] = .{ .name = "x-request-id", .value = res.id };
-        buf[1] = .{ .name = "etag", .value = tag };
-        var len: usize = 2;
-        for (additional) |h| {
-            buf[len] = h;
-            len += 1;
-        }
-        try res.request.respond("", .{ .status = .not_modified, .extra_headers = buf[0..len], .transfer_encoding = .none });
+        try res.request.respond("", .{ .status = .not_modified, .extra_headers = res.headers(&buf, null, own[0 .. additional.len + 1]), .transfer_encoding = .none });
         return true;
     }
 };
+
+fn hasHeader(list: []const http.Header, name: []const u8) bool {
+    for (list) |h| if (std.ascii.eqlIgnoreCase(h.name, name)) return true;
+    return false;
+}
+
+fn accumulates(name: []const u8) bool {
+    return std.ascii.eqlIgnoreCase(name, "vary") or std.ascii.eqlIgnoreCase(name, "set-cookie");
+}
+
+fn replaces(new: http.Header, old: http.Header) bool {
+    if (!std.ascii.eqlIgnoreCase(new.name, old.name)) return false;
+    if (!accumulates(new.name)) return true;
+    // Of a cookie, compare the name; of `Vary`, the whole value.
+    const end = std.mem.findScalar(u8, new.value, '=') orelse new.value.len;
+    return std.mem.startsWith(u8, old.value, new.value[0..end]) and
+        (if (end == new.value.len) old.value.len == end else old.value.len > end and old.value[end] == '=');
+}
+
+const Range = union(enum) { all, unsatisfiable, part: struct { u64, u64 } };
+
+/// The half-open range a GET asks for. Several ranges, malformed ones and an outdated `If-Range` get
+/// the whole file, which RFC 9110 allows.
+fn requestedRange(head: []const u8, tag: []const u8, size: u64) Range {
+    var range: ?[]const u8 = null;
+    var it = http.HeaderIterator.init(head);
+    while (it.next()) |h| {
+        if (std.ascii.eqlIgnoreCase(h.name, "range")) {
+            if (range != null) return .all;
+            range = h.value;
+        } else if (std.ascii.eqlIgnoreCase(h.name, "if-range") and !std.mem.eql(u8, h.value, tag)) return .all;
+    }
+    const value = range orelse return .all;
+    if (size == 0 or !std.ascii.startsWithIgnoreCase(value, "bytes=")) return .all;
+    const spec = trimOws(value["bytes=".len..]);
+    const dash = std.mem.findScalar(u8, spec, '-') orelse return .all;
+    if (dash == 0) {
+        const suffix = parseDecU64(spec[1..]) orelse return .all;
+        return if (suffix == 0) .unsatisfiable else .{ .part = .{ size -| suffix, size } };
+    }
+    const first = parseDecU64(spec[0..dash]) orelse return .all;
+    const last = if (dash + 1 == spec.len) std.math.maxInt(u64) else parseDecU64(spec[dash + 1 ..]) orelse return .all;
+    if (last < first) return .all;
+    return if (first >= size) .unsatisfiable else .{ .part = .{ first, @min(last, size - 1) + 1 } };
+}
 
 fn validateHeaders(additional: []const http.Header) !void {
     if (additional.len > Response.max_extra_headers) return error.TooManyHeaders;
@@ -771,6 +863,33 @@ pub fn contentType(head: []const u8) []const u8 { // internal
     return value;
 }
 
+fn unreachableHandler(_: *Context) anyerror!void {
+    unreachable;
+}
+
+/// Reply after a handler returned `err` without replying.
+pub fn fail(app: *const Application, ctx: *Context, err: anyerror) !void { // internal
+    ctx.response.dropBodyHeaders();
+    if (err != error.OutOfMemory and app.config.diagnostics) return @import("diagnostics.zig").failure(ctx, err);
+    try refuse(app, ctx, if (err == error.OutOfMemory) .service_unavailable else .internal_server_error);
+}
+
+/// Reply in the place of a handler, through the application's `onError` hook if it has one.
+pub fn refuse(app: *const Application, ctx: *Context, status: http.Status) !void { // internal
+    const res = ctx.response;
+    ctx.status = status;
+    ctx.dispatched = true;
+    if (app.error_handler) |hook| {
+        hook(ctx) catch |err| {
+            if (res.committed or res.deferred) return err;
+            std.log.warn("error handler failed on request {d}: {t}", .{ ctx.request_id, err });
+            res.dropBodyHeaders();
+        };
+        if (res.committed or res.deferred) return;
+    }
+    try res.send(status, status.phrase().?);
+}
+
 /// Takes over `received`, an upload the transport has already parsed.
 pub fn processWith(app: *const Application, space: *Workspace, io: std.Io, request: *http.Server.Request, stopping: ?*const std.Io.Event, link: ?*@import("sse.zig").Link, metrics: ?*@import("metrics.zig").Registry, peer: ?std.Io.net.IpAddress, defer_flush: bool, defer_hook: ?DeferHook, received: ?multipart.Upload) !bool { // internal
     defer space.reset();
@@ -888,8 +1007,30 @@ pub fn processWith(app: *const Application, space: *Workspace, io: std.Io, reque
         if (log) |emit| emit(.{ .request_id = id, .correlation_id = correlation_id, .method = @tagName(request.head.method), .route = pattern, .status = @backingInt(response.status), .duration_us = @intCast(@divTrunc(elapsed, 1000)), .@"error" = failure });
         if (metrics) |registry| registry.observeHttp(metric_route, @tagName(request.head.method), @intCast(@backingInt(response.status)), @intCast(elapsed));
     };
+    if (app.cross_origin) |*origins| {
+        if (try origins.apply(&response, head, request.head.method == .OPTIONS and found != .found))
+            return request.head.keep_alive and request.server.reader.state == .ready;
+    }
+    var ctx: Context = .{
+        .request_id = id,
+        .correlation_id = correlation_id,
+        .io = io,
+        .route = if (found == .found) found.found else .{ .pattern = pattern, .path = path, .handler = unreachableHandler },
+        .method = request.head.method,
+        .query = query,
+        .head = head,
+        .peer = peer,
+        .trusted_proxies = &app.config.trusted_proxies,
+        .body = body,
+        .scratch = space.allocator(),
+        .response = &response,
+        .remaining = app.middleware.items,
+        .services = app.service,
+        .describe = app.describe,
+        .upload = if (upload) |*parsed| parsed else null,
+    };
     switch (found) {
-        .missing => try response.send(.not_found, "Not Found"),
+        .missing => try refuse(app, &ctx, .not_found),
         .method_not_allowed => |allowed| {
             var buf: [128]u8 = undefined;
             var list: std.Io.Writer = .fixed(&buf);
@@ -898,46 +1039,24 @@ pub fn processWith(app: *const Application, space: *Workspace, io: std.Io, reque
                 if (list.buffered().len != 0) try list.writeAll(", ");
                 try list.writeAll(@tagName(method));
             }
-            try response.commit(.method_not_allowed);
-            try request.respond("Method Not Allowed", .{ .status = .method_not_allowed, .extra_headers = &.{ .{ .name = "x-request-id", .value = response.id }, .{ .name = "allow", .value = list.buffered() } } });
+            try response.set("allow", list.buffered());
+            try refuse(app, &ctx, .method_not_allowed);
         },
         .found => |route| {
             pattern = route.pattern;
             metric_route = route.name orelse route.pattern;
-            var ctx: Context = .{
-                .request_id = id,
-                .correlation_id = correlation_id,
-                .io = io,
-                .route = route,
-                .method = request.head.method,
-                .query = query,
-                .head = head,
-                .peer = peer,
-                .trusted_proxies = &app.config.trusted_proxies,
-                .body = body,
-                .scratch = space.allocator(),
-                .response = &response,
-                .remaining = app.middleware.items,
-                .services = app.service,
-                .describe = app.describe,
-                .upload = if (upload) |*parsed| parsed else null,
-            };
             var failed = true;
             defer if (link) |l| l.finish(failed);
             ctx.next() catch |err| {
                 failure = @errorName(err);
                 if (response.committed or response.deferred or err == error.Canceled) return false;
                 if (log == null) std.log.warn("request {d} failed on {s}: {t}", .{ id, pattern, err });
-                if (err == error.OutOfMemory) {
-                    try response.send(.service_unavailable, "Service Unavailable");
-                } else if (app.config.diagnostics) {
-                    try @import("diagnostics.zig").failure(&ctx, err);
-                } else try response.send(.internal_server_error, "Internal Server Error");
+                try fail(app, &ctx, err);
             };
             failed = false;
-            if (response.deferred) return true;
-            if (!response.committed) try response.send(.internal_server_error, "Internal Server Error");
+            if (!response.committed and !response.deferred) try refuse(app, &ctx, .internal_server_error);
         },
     }
+    if (response.deferred) return true;
     return request.head.keep_alive and request.server.reader.state == .ready;
 }

@@ -281,7 +281,6 @@ test "sendCompressed negotiates gzip from Accept-Encoding and leaves plain reque
     const client = b.testing.Client.init(&app, t.allocator, t.io);
     const expected = "{\"items\":[{\"id\":1,\"name\":\"Alpha Widget\",\"price\":328,\"total\":14760},{\"id\":2,\"name\":\"Alpha Widget\",\"price\":328,\"total\":14760}],\"count\":2}";
 
-    // Without Accept-Encoding: no Content-Encoding header, exact body, still sets Vary.
     var plain = try client.request(.GET, "/data", "", &.{});
     defer plain.deinit();
     try plain.expectStatus(.ok);
@@ -289,7 +288,6 @@ test "sendCompressed negotiates gzip from Accept-Encoding and leaves plain reque
     try t.expectEqualStrings("accept-encoding", plain.header("vary").?);
     try plain.expectBody(expected);
 
-    // With Accept-Encoding: gzip: returns gzip Content-Encoding and decompresses byte-exact.
     var gz = try client.request(.GET, "/data", "", &.{.{ .name = "Accept-Encoding", .value = "gzip" }});
     defer gz.deinit();
     try gz.expectStatus(.ok);
@@ -303,18 +301,15 @@ test "sendCompressed negotiates gzip from Accept-Encoding and leaves plain reque
     defer t.allocator.free(inflated);
     try t.expectEqualStrings(expected, inflated);
 
-    // With Accept-Encoding: gzip;q=0: must NOT compress.
     var refused = try client.request(.GET, "/data", "", &.{.{ .name = "Accept-Encoding", .value = "gzip;q=0" }});
     defer refused.deinit();
     try t.expect(refused.header("content-encoding") == null);
     try refused.expectBody(expected);
 
-    // Client q-weight preference: gzip;q=1.0 beats br;q=0.1 even when Brotli is enabled.
     var pref_gz = try client.request(.GET, "/data", "", &.{.{ .name = "Accept-Encoding", .value = "br;q=0.1, gzip;q=1.0" }});
     defer pref_gz.deinit();
     try t.expectEqualStrings("gzip", pref_gz.header("content-encoding").?);
 
-    // Multiple Accept-Encoding headers are combined.
     var multi = try client.request(.GET, "/data", "", &.{
         .{ .name = "Accept-Encoding", .value = "deflate" },
         .{ .name = "Accept-Encoding", .value = "gzip" },
@@ -322,8 +317,8 @@ test "sendCompressed negotiates gzip from Accept-Encoding and leaves plain reque
     defer multi.deinit();
     try t.expectEqualStrings("gzip", multi.header("content-encoding").?);
 
-    // Brotli negotiation when enabled (-Dbrotli=system); plain fallback when disabled.
-    // Use raw wire exchange because std.http.Client.Response.Head.parse does not list `br`.
+    // Raw, because `std.http.Client.Response.Head.parse` does not know `br`, which only a
+    // `-Dbrotli=system` build sends.
     var wire_buf: [2048]u8 = undefined;
     const br_raw = try exchange(&app, "GET /data HTTP/1.1\r\nHost: t\r\nAccept-Encoding: br\r\n\r\n", &wire_buf);
     try present(br_raw, "HTTP/1.1 200 OK");
@@ -344,7 +339,6 @@ fn bigCompressed(ctx: *b.Context) !void {
 
 test "sendCompressed falls back cleanly on small scratch and allocates on large scratch" {
     const expected: [120 * 1024]u8 = @splat('a');
-    // Default 32 KiB scratch_bytes: >113 KiB body falls back to uncompressed 200 instead of 503.
     {
         var app = try b.Application.init(t.allocator, .{});
         defer app.deinit();
@@ -358,7 +352,6 @@ test "sendCompressed falls back cleanly on small scratch and allocates on large 
         try t.expectEqualStrings("accept-encoding", res.header("vary").?);
         try t.expectEqualSlices(u8, &expected, res.body);
     }
-    // Raised scratch_bytes: exercises heap-allocated gzip path and frees cleanly.
     {
         var app = try b.Application.init(t.allocator, .{ .scratch_bytes = 256 * 1024 });
         defer app.deinit();
@@ -388,26 +381,24 @@ fn notModified(ctx: *b.Context) !void {
     try ctx.text("ignored");
 }
 
-test "scanHead bounds header limits cleanly, rejects smuggling forms and writeFast honors 204/304" {
-    var app = try b.Application.init(t.allocator, .{ .header_bytes = 256 });
+test "a line end split across the header limit replies 431" {
+    const header_bytes = 256;
+    var app = try b.Application.init(t.allocator, .{ .header_bytes = header_bytes });
     defer app.deinit();
     try app.get("/", hello);
-    try app.get("/204", noContent);
-    try app.get("/304", notModified);
     app.finalize();
     var buf: [2048]u8 = undefined;
-
-    // \r\n straddling header_bytes - 1 .. header_bytes must return 431, never panic.
-    var straddle: [280]u8 = undefined;
     const prefix = "GET / HTTP/1.1\r\nHost: t\r\nX: ";
-    @memcpy(straddle[0..prefix.len], prefix);
-    @memset(straddle[prefix.len..255], 'a');
-    straddle[255] = '\r';
-    straddle[256] = '\n';
-    @memcpy(straddle[257..261], "\r\n  ");
-    try present(try exchange(&app, straddle[0..261], &buf), "431 ");
+    const padding: [header_bytes - 1 - prefix.len]u8 = @splat('a');
+    try present(try exchange(&app, prefix ++ padding ++ "\r\n\r\n  ", &buf), "431 ");
+}
 
-    // Smuggling / malformed HTTP/1.1 heads must return 400.
+test "malformed and smuggling heads reply 400" {
+    var app = try b.Application.init(t.allocator, .{});
+    defer app.deinit();
+    try app.get("/", hello);
+    app.finalize();
+    var buf: [2048]u8 = undefined;
     const bad = [_][]const u8{
         "GET /a\nb HTTP/1.1\r\nHost: t\r\n\r\n",
         "GET / HTTP/1.1\r\nHost: t\r\nX-A: 1\nContent-Length: 4\r\n\r\n",
@@ -418,8 +409,16 @@ test "scanHead bounds header limits cleanly, rejects smuggling forms and writeFa
         "POST / HTTP/1.1\r\nHost: t\r\nTransfer-Encoding: chunked\r\nContent-Length: 0\r\n\r\n",
     };
     for (bad) |raw| try present(try exchange(&app, raw, &buf), "400 ");
+}
 
-    // 204 omits content-length and body; 304 omits body.
+test "204 and 304 replies carry no body" {
+    var app = try b.Application.init(t.allocator, .{});
+    defer app.deinit();
+    try app.get("/204", noContent);
+    try app.get("/304", notModified);
+    app.finalize();
+    var buf: [2048]u8 = undefined;
+
     const r204 = try exchange(&app, "GET /204 HTTP/1.1\r\nHost: t\r\n\r\n", &buf);
     try present(r204, "HTTP/1.1 204 No Content\r\n");
     try t.expect(std.mem.findPosLinear(u8, r204, 0, "content-length:") == null);
@@ -428,8 +427,9 @@ test "scanHead bounds header limits cleanly, rejects smuggling forms and writeFa
     const r304 = try exchange(&app, "GET /304 HTTP/1.1\r\nHost: t\r\n\r\n", &buf);
     try present(r304, "HTTP/1.1 304 Not Modified\r\n");
     try t.expect(std.mem.endsWith(u8, r304, "\r\n\r\n"));
+}
 
-    // 128-bit form fields compile and decode cleanly without integer-cast errors.
+test "a form field decodes into a 128-bit integer" {
     const BigForm = struct { n: i128 };
     const parsed: b.Form = .{ .fields = &.{.{ .key = "n", .value = "123456789012345678901234" }} };
     switch (parsed.decode(BigForm)) {

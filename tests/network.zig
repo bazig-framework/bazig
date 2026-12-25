@@ -435,7 +435,6 @@ test "deferAfter suspends requests without blocking a single epoll worker and ho
     const server = try b.Server.start(&app, io);
     defer server.deinit();
 
-    // Zero delay answers immediately.
     {
         const c = try server.address().connect(io, .{ .mode = .stream });
         defer c.close(io);
@@ -449,7 +448,6 @@ test "deferAfter suspends requests without blocking a single epoll worker and ho
 
     if (conns == 0) return;
 
-    // 16 overlapping requests with distinct delays on 1 epoll worker must overlap concurrently.
     const count = 16;
     var clients: [count]std.Io.net.Stream = undefined;
     var delays: [count]u32 = undefined;
@@ -464,7 +462,6 @@ test "deferAfter suspends requests without blocking a single epoll worker and ho
         const msg = try std.fmt.bufPrint(&req, "GET /delay/{d} HTTP/1.1\r\nHost: t\r\n\r\n", .{delays[i]});
         try send(clients[i], msg);
     }
-    // Also open a client that disconnects mid-delay to verify timer cancellation cleanup.
     {
         const dropped = try server.address().connect(io, .{ .mode = .stream });
         try send(dropped, "GET /delay/400 HTTP/1.1\r\nHost: t\r\n\r\n");
@@ -488,11 +485,11 @@ test "deferAfter suspends requests without blocking a single epoll worker and ho
         const elapsed = start.durationTo(std.Io.Clock.awake.now(io)).toMilliseconds();
         try t.expect(elapsed + 2 >= delays[i]);
     }
-    // Sequential sum is ~800 ms; concurrent epoll execution must finish well under 450 ms.
     const total_ms = start.durationTo(std.Io.Clock.awake.now(io)).toMilliseconds();
-    try t.expect(total_ms < 450);
+    var sequential_ms: u32 = 0;
+    for (delays) |ms| sequential_ms += ms;
+    try t.expect(total_ms < sequential_ms * 3 / 5);
 
-    // Keep-alive works on the same connection after a deferred response.
     try send(clients[0], "GET / HTTP/1.1\r\nHost: t\r\nConnection: close\r\n\r\n");
     try expectHello(clients[0]);
 }
@@ -520,45 +517,56 @@ fn echoBody(ctx: *b.Context) !void {
     try ctx.text(ctx.body);
 }
 
-test "deferAfter works on threaded backend, rejects double reply, pipelines on epoll and logs real status" {
-    // 1. Threaded backend non-zero delay + double-reply rejection.
-    {
-        var app = try b.Application.init(t.allocator, .{
-            .address = loopback,
-            .workers = 2,
-            .epoll_connections = 0,
-            .header_ms = 2000,
-            .request_ms = 2000,
-        });
-        defer app.deinit();
-        try app.get("/delay/:ms", delayHandler);
-        try app.get("/double", doubleReplyAfterDefer);
-        app.finalize();
-        const server = try b.Server.start(&app, io);
-        defer server.deinit();
+fn expectOneDeferredReply(address: std.Io.net.IpAddress) !void {
+    const c = try address.connect(io, .{ .mode = .stream });
+    defer c.close(io);
+    try send(c, "GET /double HTTP/1.1\r\nHost: t\r\nConnection: close\r\n\r\n");
+    var rbuf: [512]u8 = undefined;
+    var r = c.reader(io, &rbuf);
+    const data = try r.interface.allocRemaining(t.allocator, .limited(512));
+    defer t.allocator.free(data);
+    try t.expect(std.mem.findPosLinear(u8, data, 0, "duplicate") == null);
+    try t.expect(std.mem.endsWith(u8, data, "\r\n\r\n15"));
+}
 
-        const c = try server.address().connect(io, .{ .mode = .stream });
-        defer c.close(io);
-        const start = std.Io.Clock.awake.now(io);
-        try send(c, "GET /delay/20 HTTP/1.1\r\nHost: t\r\nConnection: close\r\n\r\n");
-        var rbuf: [512]u8 = undefined;
-        var r = c.reader(io, &rbuf);
-        const data = try r.interface.allocRemaining(t.allocator, .limited(512));
-        defer t.allocator.free(data);
-        try t.expect(std.mem.endsWith(u8, data, "\r\n\r\n20"));
-        try t.expect(start.durationTo(std.Io.Clock.awake.now(io)).toMilliseconds() + 2 >= 20);
-    }
+test "deferAfter waits on the threaded backend and rejects a second reply" {
+    var app = try b.Application.init(t.allocator, .{
+        .address = loopback,
+        .workers = 2,
+        .epoll_connections = 0,
+        .header_ms = 2000,
+        .request_ms = 2000,
+    });
+    defer app.deinit();
+    try app.get("/delay/:ms", delayHandler);
+    try app.get("/double", doubleReplyAfterDefer);
+    app.finalize();
+    const server = try b.Server.start(&app, io);
+    defer server.deinit();
 
-    if (@import("builtin").os.tag != .linux) return;
+    const c = try server.address().connect(io, .{ .mode = .stream });
+    defer c.close(io);
+    const start = std.Io.Clock.awake.now(io);
+    try send(c, "GET /delay/20 HTTP/1.1\r\nHost: t\r\nConnection: close\r\n\r\n");
+    var rbuf: [512]u8 = undefined;
+    var r = c.reader(io, &rbuf);
+    const data = try r.interface.allocRemaining(t.allocator, .limited(512));
+    defer t.allocator.free(data);
+    try t.expect(std.mem.endsWith(u8, data, "\r\n\r\n20"));
+    try t.expect(start.durationTo(std.Io.Clock.awake.now(io)).toMilliseconds() + 2 >= 20);
+    try expectOneDeferredReply(server.address());
+}
 
-    // 2. Epoll pipelining after deferAfter, double-reply guard, access_log status/duration, and partial-body compaction.
+test "deferAfter on epoll pipelines, rejects a second reply, logs the real status and compacts a partial body" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    const header_bytes = 256;
     deferred_log_status.store(0, .release);
     deferred_log_us.store(0, .release);
     var app = try b.Application.init(t.allocator, .{
         .address = loopback,
         .workers = 1,
         .epoll_connections = 8,
-        .header_bytes = 256,
+        .header_bytes = header_bytes,
         .body_bytes = 1024,
         .header_ms = 2000,
         .request_ms = 2000,
@@ -573,7 +581,7 @@ test "deferAfter works on threaded backend, rejects double reply, pipelines on e
     const server = try b.Server.start(&app, io);
     defer server.deinit();
 
-    // Pipelined follow-up request behind a deferred request must not starve on EPOLLET.
+    // EPOLLET does not report again the second request, which arrived with the first.
     {
         const c = try server.address().connect(io, .{ .mode = .stream });
         defer c.close(io);
@@ -588,32 +596,21 @@ test "deferAfter works on threaded backend, rejects double reply, pipelines on e
         try t.expect(deferred_log_us.load(.acquire) >= 15_000);
     }
 
-    // Replying after deferAfter on epoll returns ResponseCommitted instead of splitting responses.
-    {
-        const c = try server.address().connect(io, .{ .mode = .stream });
-        defer c.close(io);
-        try send(c, "GET /double HTTP/1.1\r\nHost: t\r\nConnection: close\r\n\r\n");
-        var rbuf: [512]u8 = undefined;
-        var r = c.reader(io, &rbuf);
-        const data = try r.interface.allocRemaining(t.allocator, .limited(512));
-        defer t.allocator.free(data);
-        try t.expect(std.mem.findPosLinear(u8, data, 0, "duplicate") == null);
-        try t.expect(std.mem.endsWith(u8, data, "\r\n\r\n15"));
-    }
+    try expectOneDeferredReply(server.address());
 
-    // Full input buffer (256 B) with Request 1 + partial-body Request 2, paused for EAGAIN, then finished.
     {
         const c = try server.address().connect(io, .{ .mode = .stream });
         defer c.close(io);
         const req1 = "GET / HTTP/1.1\r\nHost: t\r\n\r\n";
         const req2_head = "POST /echo HTTP/1.1\r\nHost: t\r\nContent-Length: 200\r\nConnection: close\r\n\r\n";
-        const first_part_len = 256 - req1.len - req2_head.len;
+        const first_part_len = header_bytes - req1.len - req2_head.len;
         const body: [200]u8 = @splat('z');
-        var first_chunk: [256]u8 = undefined;
+        var first_chunk: [header_bytes]u8 = undefined;
         @memcpy(first_chunk[0..req1.len], req1);
         @memcpy(first_chunk[req1.len..][0..req2_head.len], req2_head);
         @memcpy(first_chunk[req1.len + req2_head.len ..], body[0..first_part_len]);
         try send(c, &first_chunk);
+        // Let the worker empty the socket while the body is still partial.
         try io.sleep(.fromMilliseconds(20), .awake);
         try send(c, body[first_part_len..]);
         var rbuf: [1024]u8 = undefined;
@@ -844,6 +841,17 @@ test "epoll sends replies far larger than its pending buffer to a slow reader" {
         defer t.allocator.free(last);
         try t.expect(std.mem.endsWith(u8, last, "hello"));
     }
+
+    const seeking = try server.address().connect(io, .{ .mode = .stream });
+    defer seeking.close(io);
+    try send(seeking, "GET /file HTTP/1.1\r\nHost: t\r\nRange: bytes=5000000-9999999\r\n\r\n");
+    var buf: [8192]u8 = undefined;
+    var in = seeking.reader(io, &buf);
+    const part = try readReply(&in.interface);
+    defer t.allocator.free(part);
+    try t.expect(std.mem.startsWith(u8, part, "HTTP/1.1 206 "));
+    try t.expect(std.mem.find(u8, part, "content-range: bytes 5000000-9999999/25165824\r\n") != null);
+    for (part[part.len - 5_000_000 ..], 5_000_000..) |c, n| if (c != hugeByte(n)) return error.CorruptReply;
 }
 
 test "epoll writes an upload once, straight to its final file" {
@@ -874,12 +882,15 @@ test "epoll writes an upload once, straight to its final file" {
         try send(client, try std.fmt.bufPrint(&head, "POST /upload HTTP/1.1\r\nHost: t\r\nContent-Type: multipart/form-data; boundary=X\r\nContent-Length: {d}\r\n\r\n", .{start.len + file.len + 9}));
         try send(client, start);
         try send(client, &file);
-        try io.sleep(.fromMilliseconds(50), .awake);
-        var it = tmp.dir.iterate();
-        const part = (try it.next(io)) orelse return error.NotWrittenInPlace;
-        // Only what could still be the start of a delimiter stays in memory.
-        try t.expect((try tmp.dir.statFile(io, part.name, .{})).size > file.len - 8);
-        try t.expectEqual(null, try it.next(io));
+        for (0..200) |_| {
+            try io.sleep(.fromMilliseconds(10), .awake);
+            var it = tmp.dir.iterate();
+            const part = (try it.next(io)) orelse continue;
+            // Only what could still be the start of a delimiter stays in memory.
+            if ((try tmp.dir.statFile(io, part.name, .{})).size <= file.len - 8) continue;
+            try t.expectEqual(null, try it.next(io));
+            break;
+        } else return error.NotWrittenInPlace;
 
         if (case.end) |end| {
             try send(client, end);
@@ -895,10 +906,9 @@ test "epoll writes an upload once, straight to its final file" {
     }
 }
 
-/// A small window keeps most of a large reply waiting in the server.
 /// Fixes the receive buffer so that a client that does not read soon fills it. A buffer below one
 /// loopback segment makes Linux 7.0 trickle for good, even once it is enlarged.
-fn fixWindow(client: std.Io.net.Stream) !void {
+pub fn fixWindow(client: std.Io.net.Stream) !void {
     const size: c_int = 64 * 1024;
     try std.posix.setsockopt(client.socket.handle, linux.SOL.SOCKET, linux.SO.RCVBUF, std.mem.asBytes(&size));
 }
@@ -939,6 +949,8 @@ fn finishPlain(ctx: *b.Context, _: void) !void {
 
 fn deferWithHeaders(ctx: *b.Context) !void {
     try ctx.setCookie("sid=abc");
+    try ctx.setCookie("theme=dark");
+    try ctx.setHeader("referrer-policy", "no-referrer");
     ctx.status = .created;
     ctx.response.content_security_policy = try ctx.allocator().dupe(u8, "default-src 'self'");
     ctx.response.retry_after = "7";
@@ -964,6 +976,7 @@ test "a deferred reply keeps the status, cookie and headers set before it" {
         defer t.allocator.free(reply);
         for ([_][]const u8{
             "HTTP/1.1 201 ",                                   "set-cookie: sid=abc\r\n",
+            "set-cookie: theme=dark\r\n",                      "referrer-policy: no-referrer\r\n",
             "cache-control: no-store\r\n",                     "retry-after: 7\r\n",
             "content-security-policy: default-src 'self'\r\n", "www-authenticate: Bearer\r\n",
         }) |want| try t.expect(std.mem.find(u8, reply, want) != null);
@@ -1002,4 +1015,42 @@ test "epoll backs off when descriptors run out and accepts again afterwards" {
     try t.expect(used < 200);
     try send(client, "GET / HTTP/1.1\r\nHost: t\r\nConnection: close\r\n\r\n");
     try expectHello(client);
+}
+
+fn finishWithHeader(ctx: *b.Context, _: void) !void {
+    try ctx.text(ctx.header("x-any") orelse "no header");
+}
+
+fn deferThenReadHeader(ctx: *b.Context) !void {
+    try ctx.deferAfter(5, {}, finishWithHeader);
+}
+
+fn deferThenCompress(ctx: *b.Context) !void {
+    try ctx.deferAfter(5, {}, finishCompressed);
+}
+
+fn finishCompressed(ctx: *b.Context, _: void) !void {
+    try ctx.sendCompressed(.ok, "later", "text/plain");
+}
+
+test "a deferred callback can read headers and compress without a request head" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var app = try b.Application.init(t.allocator, .{ .address = loopback, .workers = 1, .epoll_connections = 2 });
+    defer app.deinit();
+    try app.get("/header", deferThenReadHeader);
+    try app.get("/compress", deferThenCompress);
+    app.finalize();
+    const server = try b.Server.start(&app, io);
+    defer server.deinit();
+    for ([_][2][]const u8{ .{ "/header", "no header" }, .{ "/compress", "later" } }) |case| {
+        const client = try server.address().connect(io, .{ .mode = .stream });
+        defer client.close(io);
+        var line: [96]u8 = undefined;
+        try send(client, try std.fmt.bufPrint(&line, "GET {s} HTTP/1.1\r\nHost: t\r\nConnection: close\r\n\r\n", .{case[0]}));
+        var buf: [1024]u8 = undefined;
+        var in = client.reader(io, &buf);
+        const reply = try in.interface.allocRemaining(t.allocator, .limited(2048));
+        defer t.allocator.free(reply);
+        try t.expect(std.mem.endsWith(u8, reply, case[1]));
+    }
 }

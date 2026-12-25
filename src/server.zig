@@ -216,7 +216,6 @@ fn refuseConnections(server: *Server) void {
     listener.shutdown(server.io, .recv) catch |err| std.log.warn("unable to stop listening: {t}", .{err});
 }
 
-/// Wait for the stream loop to drain, then free the pool.
 fn stopStreams(server: *Server) void {
     const pool = server.streams orelse return;
     pool.stop();
@@ -523,9 +522,9 @@ const DeferState = if (linux) struct {
         self.scheduled = true;
     }
 
-    fn sendFile(ptr: *anyopaque, file: Io.File, size: u64) anyerror!void {
+    fn sendFile(ptr: *anyopaque, file: Io.File, from: u64, to: u64) anyerror!void {
         const self: *@This() = @ptrCast(@alignCast(ptr));
-        try self.poll.queueFile(self.entry, file, size, self.suspended);
+        try self.poll.queueFile(self.entry, file, from, to, self.suspended);
     }
 
     fn hook(self: *@This()) transport.DeferHook {
@@ -564,9 +563,11 @@ fn completeDeferred(server: *Server, slot: *Slot, poll: *Poll, tm: Poll.Timer, n
             out_iface = &tls_out.interface;
         }
         var wire = std.http.Server.init(&empty_in, out_iface);
+        // The request is gone. `HeaderIterator` needs the line ends even of an empty head.
+        const no_head = "\r\n\r\n";
         var request: std.http.Server.Request = .{
             .server = &wire,
-            .head_buffer = "",
+            .head_buffer = no_head,
             .head = .{
                 .method = tm.method,
                 .target = "/",
@@ -587,12 +588,13 @@ fn completeDeferred(server: *Server, slot: *Slot, poll: *Poll, tm: Poll.Timer, n
             .stopping = &server.stopping,
             .defer_flush = true,
             .id = transport.formatUint(&digits, tm.request_id),
-            .cookie = tm.reply.cookie,
+            .added_len = tm.reply.headers.len,
             .retry_after = tm.reply.retry_after,
             .content_security_policy = tm.reply.content_security_policy,
             .bearer_challenge = tm.reply.bearer_challenge,
             .no_store = tm.reply.no_store,
         };
+        @memcpy(response.added[0..tm.reply.headers.len], tm.reply.headers);
         const corr = tm.correlation[0..tm.correlation_len];
         var ctx: @import("context.zig") = .{
             .request_id = tm.request_id,
@@ -601,7 +603,7 @@ fn completeDeferred(server: *Server, slot: *Slot, poll: *Poll, tm: Poll.Timer, n
             .route = .{ .pattern = tm.pattern, .path = tm.pattern, .handler = undefined },
             .method = tm.method,
             .query = "",
-            .head = "",
+            .head = no_head,
             .peer = e.peerAddress(),
             .trusted_proxies = &server.app.config.trusted_proxies,
             .body = "",
@@ -620,7 +622,7 @@ fn completeDeferred(server: *Server, slot: *Slot, poll: *Poll, tm: Poll.Timer, n
             failure = @errorName(err);
             if (!response.committed) {
                 if (log == null) std.log.warn("request {d} failed on {s}: {t}", .{ tm.request_id, tm.pattern, err });
-                response.send(.internal_server_error, "Internal Server Error") catch {
+                transport.fail(server.app, &ctx, err) catch {
                     ok = false;
                 };
             } else {
@@ -628,7 +630,7 @@ fn completeDeferred(server: *Server, slot: *Slot, poll: *Poll, tm: Poll.Timer, n
             }
         };
         if (ok and !response.committed) {
-            response.send(.internal_server_error, "Internal Server Error") catch {
+            transport.refuse(server.app, &ctx, .internal_server_error) catch {
                 ok = false;
             };
         }
@@ -913,7 +915,6 @@ fn serveEpollTls(
             }
         }
 
-        // Decrypt available plaintext after any parked partial HTTP bytes.
         var plain_len: usize = 0;
         if (e.extra) |x| if (x.partial.len > 0) {
             plain_len = x.partial.len;

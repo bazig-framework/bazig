@@ -61,7 +61,7 @@ pub const Client = struct {
 
 pub const Browser = struct {
     client: Client,
-    /// The Cookie header value, owned by the client's allocator.
+    /// The Cookie header value with every cookie set so far, owned by the client's allocator.
     cookie: ?[]u8 = null,
 
     pub fn init(app: *const Application, gpa: std.mem.Allocator, io: std.Io) Browser {
@@ -97,12 +97,28 @@ pub const Browser = struct {
     }
 
     fn remember(browser: *Browser, res: *const Response) !void {
-        const value = res.header("set-cookie") orelse return;
+        var iter = std.http.HeaderIterator.init(res.head);
+        while (iter.next()) |h| if (std.ascii.eqlIgnoreCase(h.name, "set-cookie")) try browser.store(h.value);
+    }
+
+    fn store(browser: *Browser, value: []const u8) !void {
         const pair = value[0 .. std.mem.findScalar(u8, value, ';') orelse value.len];
         const split = std.mem.findScalar(u8, pair, '=') orelse return error.InvalidCookie;
         const gpa = browser.client.gpa;
         const cleared = split + 1 == pair.len or std.ascii.findIgnoreCase(value, "max-age=0") != null;
-        const next: ?[]u8 = if (cleared) null else try gpa.dupe(u8, pair);
+        var jar: std.ArrayList(u8) = .empty;
+        errdefer jar.deinit(gpa);
+        var kept = std.mem.splitSequence(u8, browser.cookie orelse "", "; ");
+        while (kept.next()) |old| {
+            if (old.len == 0 or std.mem.startsWith(u8, old, pair[0 .. split + 1])) continue;
+            if (jar.items.len > 0) try jar.appendSlice(gpa, "; ");
+            try jar.appendSlice(gpa, old);
+        }
+        if (!cleared) {
+            if (jar.items.len > 0) try jar.appendSlice(gpa, "; ");
+            try jar.appendSlice(gpa, pair);
+        }
+        const next: ?[]u8 = if (jar.items.len == 0) null else try jar.toOwnedSlice(gpa);
         if (browser.cookie) |old| gpa.free(old);
         browser.cookie = next;
     }

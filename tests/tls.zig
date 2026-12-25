@@ -347,7 +347,6 @@ test "HTTPS serves ALPN http/1.1, keep-alive, chunked, large echo, clean close_n
         const server = try b.Server.start(&app, io);
         defer server.deinit();
 
-        // 1. ALPN http/1.1 + pipelined requests in one TLS record + clean close_notify
         {
             var client = try TlsClient.connect(server.address(), 0);
             defer client.deinit();
@@ -361,9 +360,9 @@ test "HTTPS serves ALPN http/1.1, keep-alive, chunked, large echo, clean close_n
             try t.expect(std.mem.endsWith(u8, reply.body, "\r\n\r\nhello"));
         }
 
-        // 2. Fragmented TLS records (7-byte TCP chunks)
         {
-            var client = try TlsClient.connect(server.address(), 7);
+            const tcp_write_bytes = 7;
+            var client = try TlsClient.connect(server.address(), tcp_write_bytes);
             defer client.deinit();
             try client.writeAll("GET / HTTP/1.1\r\nHost: t\r\nConnection: close\r\n\r\n");
             const reply = try client.readAllClose(t.allocator, 4096);
@@ -372,7 +371,6 @@ test "HTTPS serves ALPN http/1.1, keep-alive, chunked, large echo, clean close_n
             try t.expect(std.mem.endsWith(u8, reply.body, "hello-tls"));
         }
 
-        // 3. Large 100 KB echo body over TLS
         {
             var client = try TlsClient.connect(server.address(), 0);
             defer client.deinit();
@@ -390,22 +388,21 @@ test "HTTPS serves ALPN http/1.1, keep-alive, chunked, large echo, clean close_n
             try t.expectEqualSlices(u8, payload, reply.body[split + 4 ..]);
         }
 
-        // 4. Plaintext client on TLS socket must NEVER receive plaintext HTTP
         {
-            const raw = try server.address().connect(io, .{ .mode = .stream });
-            defer raw.close(io);
+            const plaintext_client = try server.address().connect(io, .{ .mode = .stream });
+            defer plaintext_client.close(io);
             var wbuf: [128]u8 = undefined;
-            var w = raw.writer(io, &wbuf);
+            var w = plaintext_client.writer(io, &wbuf);
             try w.interface.writeAll("GET / HTTP/1.1\r\nHost: t\r\n\r\n");
             try w.interface.flush();
             var rbuf: [256]u8 = undefined;
-            var r = raw.reader(io, &rbuf);
+            var r = plaintext_client.reader(io, &rbuf);
             const data = r.interface.allocRemaining(t.allocator, .limited(256)) catch &.{};
             defer t.allocator.free(data);
             try t.expect(std.mem.findPosLinear(u8, data, 0, "HTTP/1.1") == null);
         }
 
-        // 5. SSE route on TLS returns encrypted error rather than handing socket to plaintext pool
+        // The stream pool writes plaintext, so no TLS connection may reach it.
         {
             var client = try TlsClient.connect(server.address(), 0);
             defer client.deinit();
@@ -513,15 +510,14 @@ test "epoll TLS keeps partial handshake off the worker and expires stalled clien
     const server = try b.Server.start(&app, io);
     defer server.deinit();
 
-    // Send a 3-byte partial TLS ClientHello record header and stall.
     const stalled = try server.address().connect(io, .{ .mode = .stream });
     defer stalled.close(io);
     var sbuf: [16]u8 = undefined;
     var sw = stalled.writer(io, &sbuf);
-    try sw.interface.writeAll("\x16\x03\x01");
+    const partial_client_hello = "\x16\x03\x01";
+    try sw.interface.writeAll(partial_client_hello);
     try sw.interface.flush();
 
-    // A second HTTPS client must still complete immediately on the only worker.
     {
         var ok_client = try TlsClient.connect(server.address(), 0);
         defer ok_client.deinit();
@@ -531,7 +527,6 @@ test "epoll TLS keeps partial handshake off the worker and expires stalled clien
         try t.expect(std.mem.endsWith(u8, reply.body, "hello-tls"));
     }
 
-    // Stalled handshake must be closed by header_ms.
     const start = std.Io.Clock.awake.now(io);
     var rbuf: [64]u8 = undefined;
     var sr = stalled.reader(io, &rbuf);
@@ -558,8 +553,7 @@ test "TLS hot-reloads combined cert+key PEM files and cleans up on allocation fa
     const combo = try std.fs.path.join(t.allocator, &.{ dir, "combo.pem" });
     defer t.allocator.free(combo);
 
-    // 1. Allocation failure cleanup during TLS server startup.
-    const startTls = struct {
+    const startAndStop = struct {
         fn run(gpa: std.mem.Allocator, path: []const u8) !void {
             var app = try b.Application.init(gpa, .{
                 .address = loopback,
@@ -573,9 +567,8 @@ test "TLS hot-reloads combined cert+key PEM files and cleans up on allocation fa
             server.deinit();
         }
     }.run;
-    try t.checkAllAllocationFailures(t.allocator, startTls, .{combo});
+    try t.checkAllAllocationFailures(t.allocator, startAndStop, .{combo});
 
-    // 2. Live certificate rotation on a combined cert+key PEM file.
     var app = try b.Application.init(t.allocator, .{
         .address = loopback,
         .workers = 1,

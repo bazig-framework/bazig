@@ -5,6 +5,7 @@ const Application = @This();
 const routing = @import("routing.zig");
 const contract = @import("contract.zig");
 const Context = @import("context.zig");
+pub const Cors = @import("cors.zig").Options;
 
 gpa: std.mem.Allocator,
 config: Config,
@@ -12,6 +13,8 @@ routes: std.ArrayList(routing.Route) = .empty,
 middleware: std.ArrayList(routing.Handler) = .empty,
 service: ?Service = null,
 describe: ?contract.Describe = null,
+error_handler: ?routing.Handler = null,
+cross_origin: ?Cors = null,
 static_end: usize = 0,
 frozen: bool = false,
 
@@ -140,6 +143,22 @@ pub fn uploadOperation(app: *Application, comptime C: type, limits: @import("mul
 pub fn describeProblems(app: *Application, hook: contract.Describe) !void {
     if (app.frozen) return error.Frozen;
     app.describe = hook;
+}
+
+/// Reply to requests that no handler answers: 404 without a route, 405 for another method, 500 for a
+/// failed handler and 503 for exhausted scratch storage. `ctx.status` holds the status and
+/// `ctx.route.pattern` is `-` without a route. Middleware does not run. When `handler` fails or
+/// sends nothing, Bazig sends its plain text. `Config.diagnostics` keeps its own page for a 500.
+pub fn onError(app: *Application, handler: routing.Handler) !void {
+    if (app.frozen) return error.Frozen;
+    app.error_handler = handler;
+}
+
+/// Let pages from other origins call every route, and answer their preflight requests.
+pub fn cors(app: *Application, options: Cors) !void {
+    if (app.frozen) return error.Frozen;
+    try options.validate();
+    app.cross_origin = options;
 }
 
 pub const Group = struct {

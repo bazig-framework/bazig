@@ -3,6 +3,7 @@ const b = @import("bazig");
 const t = std.testing;
 const io = t.io;
 const loopback: std.Io.net.IpAddress = .{ .ip4 = .loopback(0) };
+const fixWindow = @import("network.zig").fixWindow;
 
 /// The application's own registry: Bazig keeps none.
 const Hub = struct {
@@ -178,13 +179,6 @@ fn filler(ctx: *b.Context) !void {
     defer std.heap.page_allocator.free(page);
     @memset(page, 'x');
     try ctx.text(page);
-}
-
-/// Fixes the receive buffer so that a client that does not read soon fills it. A buffer below one
-/// loopback segment makes Linux 7.0 trickle for good, even once it is enlarged.
-fn fixWindow(stream: std.Io.net.Stream) !void {
-    const size: c_int = 64 * 1024;
-    try std.posix.setsockopt(stream.socket.handle, std.os.linux.SOL.SOCKET, std.os.linux.SO.RCVBUF, std.mem.asBytes(&size));
 }
 
 /// How much a socket accepts while its peer reads nothing.

@@ -17,6 +17,15 @@ pub const ViteCommand = struct {
     }
 };
 
+/// A `package.json` can also exist for other tools, such as browser tests.
+pub fn usesVite(arena: Allocator, io: Io) !bool {
+    const package = Io.Dir.cwd().readFileAlloc(io, "package.json", arena, .limited(1024 * 1024)) catch |err| switch (err) {
+        error.FileNotFound => return false,
+        else => return err,
+    };
+    return std.mem.find(u8, package, "vite") != null;
+}
+
 /// Prefers direct `node <vite.js>` so child termination kills Node cleanly on Windows and POSIX.
 pub fn resolveVite(
     io: Io,
@@ -210,10 +219,10 @@ pub fn dev(init: std.process.Init, flags: []const []const u8) !void {
     const io = init.io;
     const cwd = Io.Dir.cwd();
     try cwd.access(io, "build.zig.zon", .{});
-    cwd.access(io, "package.json", .{}) catch {
-        std.debug.print("bazig: package.json not found; use bazig serve for Node-free projects.\n", .{});
-        return error.MissingPackageJson;
-    };
+    if (!try usesVite(init.arena.allocator(), io)) {
+        std.debug.print("bazig: no package.json with Vite; use bazig serve for projects without a Vite frontend.\n", .{});
+        return error.MissingVite;
+    }
 
     var merged_env = try bazig.Config.loadEnv(init);
     defer merged_env.deinit();

@@ -23,14 +23,8 @@ fn stamp(io: Io, dir: Io.Dir, name: []const u8, path: []const u8) !u64 {
     return std.hash.Wyhash.hash(std.hash.Wyhash.hash(stat.size, path), std.mem.asBytes(&time));
 }
 
-fn isGeneratedClientPath(rel: []const u8) bool {
-    return std.mem.startsWith(u8, rel, "js/generated/") or
-        std.mem.startsWith(u8, rel, "js\\generated\\") or
-        std.mem.eql(u8, rel, "js/generated") or
-        std.mem.eql(u8, rel, "js\\generated");
-}
-
-fn walkDir(gpa: Allocator, io: Io, cwd: Io.Dir, name: []const u8, skip_generated: bool) !u64 {
+/// Builds write into the `skip` prefixes, so watching them would make every build trigger the next one.
+fn walkDir(gpa: Allocator, io: Io, cwd: Io.Dir, name: []const u8, skip: []const []const u8) !u64 {
     var dir = cwd.openDir(io, name, .{ .iterate = true }) catch |err| switch (err) {
         error.FileNotFound => return 0,
         else => return err,
@@ -40,9 +34,9 @@ fn walkDir(gpa: Allocator, io: Io, cwd: Io.Dir, name: []const u8, skip_generated
     defer walker.deinit();
     var hash: u64 = 0;
     const tag = std.hash.Wyhash.hash(0, name);
-    while (try walker.next(io)) |file| {
+    files: while (try walker.next(io)) |file| {
         if (file.kind != .file) continue;
-        if (skip_generated and isGeneratedClientPath(file.path)) continue;
+        for (skip) |prefix| if (std.mem.startsWith(u8, file.path, prefix)) continue :files;
         hash ^= try stamp(io, file.dir, file.basename, file.path) ^ tag;
     }
     return hash;
@@ -53,16 +47,16 @@ pub fn takeSnapshot(gpa: Allocator, io: Io, watch_all_resources: bool) !Snapshot
     var backend: u64 = 0;
     for ([_][]const u8{ "build.zig", "build.zig.zon" }) |name|
         backend ^= try stamp(io, cwd, name, name);
-    backend ^= try walkDir(gpa, io, cwd, "src", false);
+    backend ^= try walkDir(gpa, io, cwd, "src", &.{ "generated/", "generated\\" });
 
     var all = backend;
     all ^= try stamp(io, cwd, ".env", ".env");
-    all ^= try walkDir(gpa, io, cwd, "database", false);
+    all ^= try walkDir(gpa, io, cwd, "database", &.{});
     if (watch_all_resources) {
-        all ^= try walkDir(gpa, io, cwd, "resources", true);
+        all ^= try walkDir(gpa, io, cwd, "resources", &.{ "js/generated/", "js\\generated\\" });
     } else {
-        all ^= try walkDir(gpa, io, cwd, "resources/views", false);
-        all ^= try walkDir(gpa, io, cwd, "resources/lang", false);
+        all ^= try walkDir(gpa, io, cwd, "resources/views", &.{});
+        all ^= try walkDir(gpa, io, cwd, "resources/lang", &.{});
     }
     return .{ .all = all, .backend = backend };
 }

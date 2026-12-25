@@ -6,6 +6,7 @@ import queue
 import re
 import socket
 import threading
+import time
 import urllib.parse
 import urllib.request
 import subprocess
@@ -149,6 +150,12 @@ class Projects(unittest.TestCase):
                 read_post(recovered, "42")
                 dotenv.write_text(config)
                 read_post(wait_for("http://127.0.0.1:"), "42")
+                generated = self.cwd / "src/generated/data.zig"
+                generated.parent.mkdir()
+                generated.write_text("")
+                time.sleep(5)
+                output = [events.get_nowait() for _ in range(events.qsize())]
+                self.assertFalse([line for line in output if line.startswith("http://")], output)
             finally:
                 server.stdin.close()
                 try:

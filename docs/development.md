@@ -45,7 +45,7 @@ The CLI looks for the framework two directories above the executable. Set `BAZIG
 
 ## Change a controller
 
-Open `/api/posts/42` on the printed server URL. The response is `{"id":"42"}`. Edit the response in [the generated posts controller](../cli/templates/posts.zig) and save. The supervisor polls file names, sizes and modification times under `src/`, `resources/` and `database/`, plus `build.zig`, `build.zig.zon` and `.env` every 250 ms. It rebuilds on a migration change but does not migrate. Run `bazig migrate` yourself. A failed compilation or invalid configuration leaves the previous process running. Fix the file and save again.
+Open `/api/posts/42` on the printed server URL. The response is `{"id":"42"}`. Edit the response in [the generated posts controller](../cli/templates/posts.zig) and save. The supervisor polls file names, sizes and modification times under `src/`, `resources/` and `database/`, plus `build.zig`, `build.zig.zon` and `.env` every 250 ms. It ignores `src/generated/` and `resources/js/generated/`, so a build step can write there without triggering another build. It rebuilds on a migration change but does not migrate. Run `bazig migrate` yourself. A failed compilation or invalid configuration leaves the previous process running. Fix the file and save again.
 
 The supervisor alternates `zig-out/dev-a` and `zig-out/dev-b` to avoid replacing a running Windows executable. A successful build drains the old child before starting its replacement, so expect a brief gap. Changes to external packages require restarting the supervisor. Runtime startup failures such as an unavailable port require correcting the problem and saving again. The generated program uses stdin for shutdown. Keep its input open until you want to stop it.
 

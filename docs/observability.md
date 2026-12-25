@@ -51,4 +51,4 @@ There is no OTLP exporter and no span API. Spans, `traceparent` propagation, sam
 - 5xx ratio above 1% for five minutes.
 - `bazig_db_pool_acquire_failures_total` increasing: the pool is exhausted, or the database is slow.
 - `bazig_queue_depth{state="failed"}` above zero.
-- Process memory growing linearly over days. The one-hour soak on `examples/services` grew about 4 MiB; the cause is unmeasured, so watch your own curve.
+- Process memory growing linearly over days. The one-hour soak on `examples/services` grew about 4 MiB. Shorter loads of hundreds of thousands of reads, writes, uploads, streams and connections on SQLite and PostgreSQL, and of Redis messages, each stayed within 32 KiB of heap once warm, so no request leaks. The cause is still open, so watch your own curve.

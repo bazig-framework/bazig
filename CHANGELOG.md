@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- **CLI:** `bazig serve` ignores `src/generated/`, so a build step that writes there no longer triggers another build. `bazig build --release` runs Vite only when `package.json` mentions it, so a project can keep a `package.json` for other tools.
+- **CLI:** `bazig serve` ignores `src/generated/`, so a build step that writes there no longer triggers another build. `bazig build --release` runs Vite only when `package.json` mentions it, so a project can keep a `package.json` for other tools. If your project runs Vite through another tool, list `vite` in `package.json`, or the release is built without the frontend.
 - **SQLite:** pooled connections reuse prepared statements and skip SQLite's own locking. Safe builds compile the bundled SQLite without undefined-behavior checks.
 - **HTTP:** the `epoll` backend no longer enters the kernel to read the clock. The threaded backend sends pages of up to 16 KiB in one write.
 - **Memory:** safe builds no longer commit request buffers that are never used.

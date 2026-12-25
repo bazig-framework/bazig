@@ -83,9 +83,7 @@ test "indexed routing resolves large tables, static-to-dynamic method fallthroug
     try t.expectEqualStrings("/posts/new", (try app.lookup(.GET, "/posts/new")).found.pattern);
     try t.expectEqualStrings("/posts/new", (try app.lookup(.HEAD, "/posts/new")).found.pattern);
     try t.expectEqualStrings("/posts/new", (try app.lookup(.PUT, "/posts/new")).found.pattern);
-    // POST /posts/new misses static GET/PUT and falls through to dynamic POST /posts/:id.
     try t.expectEqualStrings("/posts/:id", (try app.lookup(.POST, "/posts/new")).found.pattern);
-    // DELETE /posts/new accumulates allowed methods across both static and dynamic matches.
     const denied = try app.lookup(.DELETE, "/posts/new");
     try t.expect(denied == .method_not_allowed);
     try t.expect(denied.method_not_allowed.contains(.GET));

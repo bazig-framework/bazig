@@ -1,5 +1,3 @@
-//! Built-in HTTP response compression (pure-Zig gzip via `std.compress.flate`, plus optional
-//! Linux system Brotli when built with `-Dbrotli=system`).
 const std = @import("std");
 const flate = std.compress.flate;
 
@@ -19,7 +17,6 @@ const brotli = if (brotli_enabled) struct {
 
 pub const Encoding = enum { none, gzip, br };
 
-/// Parse one `Accept-Encoding` header value, honoring RFC 9110 `q`-weights (`0..1000`).
 pub fn negotiate(accept_encoding: ?[]const u8) Encoding {
     const raw = accept_encoding orelse return .none;
     var best_br: u16 = 0;
@@ -28,7 +25,6 @@ pub fn negotiate(accept_encoding: ?[]const u8) Encoding {
     return pickEncoding(best_br, best_gzip);
 }
 
-/// Negotiate across every `Accept-Encoding` header in a raw HTTP request head.
 pub fn negotiateHead(head: []const u8) Encoding {
     var best_br: u16 = 0;
     var best_gzip: u16 = 0;

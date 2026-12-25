@@ -41,7 +41,6 @@ fn setupUsers(conn: db.Conn, gpa: std.mem.Allocator) !void {
 fn exerciseSandboxAndFactory(conn: db.Conn, gpa: std.mem.Allocator) !void {
     try setupUsers(conn, gpa);
 
-    // Everything inside the Sandbox—including committed inner transactions—rolls back on deinit.
     {
         var sb = try db.testing.Sandbox.begin(conn);
         defer sb.deinit();

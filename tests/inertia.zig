@@ -100,7 +100,6 @@ test "first load renders escaped HTML shell and subsequent visit returns Inertia
     defer app.deinit();
     const client = bazig.testing.Client.init(&app, t.allocator, t.io);
 
-    // 1. Initial browser visit (no X-Inertia header) -> HTML with escaped data-page
     {
         var res = try client.get("/tasks?filter=open");
         defer res.deinit();
@@ -111,7 +110,6 @@ test "first load renders escaped HTML shell and subsequent visit returns Inertia
         try t.expect(std.mem.indexOf(u8, res.body, "<!doctype html>") != null);
         try t.expect(std.mem.indexOf(u8, res.body, "<script data-page=\"app\" type=\"application/json\">") != null);
         try t.expect(std.mem.indexOf(u8, res.body, "<div id=\"app\"></div>") != null);
-        // Script tag and ampersand inside props must be JSON-escaped inside the script element
         try t.expect(std.mem.indexOf(u8, res.body, "<script>") == null);
         try t.expect(std.mem.indexOf(u8, res.body, "\\u003cscript\\u003e") != null);
         try t.expect(std.mem.indexOf(u8, res.body, "/tasks?filter=open") != null);

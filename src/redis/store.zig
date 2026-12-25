@@ -82,9 +82,11 @@ fn read(self: Store, a: Allocator, key: Bytes, op: Bytes) !?[]u8 {
         else => error.CommandFailed,
     };
 }
+/// The caller owns the returned copy.
 pub fn get(self: Store, a: Allocator, key: Bytes) !?[]u8 {
     return self.read(a, key, "GET");
 }
+/// The caller owns the returned copy.
 pub fn pull(self: Store, a: Allocator, key: Bytes) !?[]u8 {
     return self.read(a, key, "GETDEL");
 }
@@ -207,6 +209,7 @@ pub const Locks = struct {
     }
 };
 
+/// The caller owns the returned bytes, cached or loaded.
 pub fn remember(self: Store, gpa: Allocator, key: Bytes, opt: cache.Remember, loader: cache.Loader) ![]u8 {
     try validate(opt.entry);
     if (try self.get(gpa, key)) |hit| return hit;

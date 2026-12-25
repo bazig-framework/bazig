@@ -1,4 +1,4 @@
-//! Only static route metadata reaches the page.
+//! Never show request data here: the path, headers and body may hold secrets.
 const std = @import("std");
 const Context = @import("context.zig");
 const escape = @import("forms.zig").escape;

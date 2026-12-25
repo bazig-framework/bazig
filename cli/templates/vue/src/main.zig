@@ -52,7 +52,6 @@ test "Inertia starter serves first load, partial reloads, flash, validation erro
     const client = bazig.testing.Client.init(&app, t.allocator, t.io);
     const json_ct: std.http.Header = .{ .name = "Content-Type", .value = "application/json" };
 
-    // First load renders HTML with Vite dev entry tags and escaped data-page
     {
         var first = try client.get("/");
         defer first.deinit();

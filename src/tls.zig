@@ -182,7 +182,6 @@ pub const Context = struct {
         self.* = undefined;
     }
 
-    /// Create a per-connection server TLS session backed by memory BIOs.
     pub fn newSession(self: *Context) !Session {
         const now_sec = monoSec();
         const prev = self.last_check_sec.load(.monotonic);
@@ -303,7 +302,7 @@ pub const Session = struct {
         return .failed;
     }
 
-    /// Emit a TLS close_notify alert into the write BIO once.
+    /// The close_notify alert waits in the write BIO until the caller flushes it.
     pub fn shutdown(s: *Session) void {
         if (s.closed or !s.isHandshakeDone()) return;
         s.closed = true;
@@ -312,7 +311,6 @@ pub const Session = struct {
     }
 };
 
-/// Flush all pending encrypted bytes from `session.wbio` to a cancellable `std.Io.Writer`.
 pub fn flushBioToWriter(session: *Session, sink: *Io.Writer) Io.Writer.Error!void {
     var cipher: [16384]u8 = undefined;
     while (session.pendingOut() > 0) {
@@ -323,7 +321,7 @@ pub fn flushBioToWriter(session: *Session, sink: *Io.Writer) Io.Writer.Error!voi
     if (sink.end > 0) try sink.flush();
 }
 
-/// Cancellable `std.Io.Reader` over a completed `Session` and underlying socket reader/writer.
+/// `session` must have finished its handshake.
 pub const StreamReader = struct {
     session: *Session,
     raw_in: *Io.Reader,
@@ -426,7 +424,6 @@ pub const StreamWriter = struct {
     }
 };
 
-/// Complete a server TLS handshake on a blocking/cancellable `std.Io` stream.
 pub fn handshakeStream(session: *Session, raw_in: *Io.Reader, raw_out: *Io.Writer) !void {
     while (true) {
         const state = session.handshake();

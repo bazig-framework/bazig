@@ -28,6 +28,60 @@ const status_more_results: u16 = 0x0008;
 
 const flag_unsigned: u16 = 0x0020;
 
+const com_quit: u8 = 0x01;
+const com_query: u8 = 0x03;
+const com_stmt_prepare: u8 = 0x16;
+const com_stmt_execute: u8 = 0x17;
+const com_stmt_close: u8 = 0x19;
+
+const header_ok: u8 = 0x00;
+const header_auth_more_data: u8 = 0x01;
+const header_eof: u8 = 0xfe;
+const header_auth_switch: u8 = 0xfe;
+const header_err: u8 = 0xff;
+
+const sha2_request_public_key: u8 = 0x02;
+const sha2_fast_auth_success: u8 = 0x03;
+const sha2_full_auth: u8 = 0x04;
+
+const type_tiny: u8 = 0x01;
+const type_short: u8 = 0x02;
+const type_long: u8 = 0x03;
+const type_float: u8 = 0x04;
+const type_double: u8 = 0x05;
+const type_null: u8 = 0x06;
+const type_longlong: u8 = 0x08;
+const type_int24: u8 = 0x09;
+const type_year: u8 = 0x0d;
+const type_blob: u8 = 0xfc;
+const type_var_string: u8 = 0xfd;
+
+const er_unknown_stmt_handler: u16 = 1243;
+const er_need_reprepare: u16 = 1615;
+
+const handshake_v10: u8 = 10;
+const charset_utf8mb4_general_ci: u8 = 45;
+
+const GreetingAfterVersion = extern struct {
+    connection_id: [4]u8,
+    salt: [8]u8,
+    filler: u8,
+    capabilities_low: [2]u8,
+    charset: u8,
+    status: [2]u8,
+    capabilities_high: [2]u8,
+    auth_data_len: u8,
+    reserved: [10]u8,
+};
+
+const ColumnAfterNames = extern struct {
+    fixed_len: u8,
+    charset: [2]u8,
+    display_len: [4]u8,
+    field_type: u8,
+    flags: [2]u8,
+};
+
 pub const Config = struct {
     host: []const u8 = "127.0.0.1",
     port: u16 = 3306,
@@ -205,7 +259,7 @@ const State = struct {
     fn closeStmt(s: *State, stmt_id: u32) void {
         if (s.broken) return;
         var close_pkt: [5]u8 = undefined;
-        close_pkt[0] = 0x19;
+        close_pkt[0] = com_stmt_close;
         std.mem.writeInt(u32, close_pkt[1..5], stmt_id, .little);
         var cseq: u8 = 0;
         s.writePacket(&cseq, &close_pkt) catch {};
@@ -348,27 +402,21 @@ const State = struct {
     fn handshake(s: *State, cfg: Config) !void {
         var seq: u8 = 0;
         const init_pkt = try s.readPacket(&seq);
-        if (init_pkt.len < 15 or init_pkt[0] == 0xff) {
-            if (init_pkt.len >= 3 and init_pkt[0] == 0xff) return s.parseErr(init_pkt);
+        if (init_pkt.len < 15 or init_pkt[0] == header_err) {
+            if (init_pkt.len >= 3 and init_pkt[0] == header_err) return s.parseErr(init_pkt);
             return s.protoFail();
         }
-        if (init_pkt[0] != 10) return s.protoFail();
+        if (init_pkt[0] != handshake_v10) return s.protoFail();
         const ver_end = std.mem.findScalarPos(u8, init_pkt, 1, 0) orelse return s.protoFail();
         var pos = ver_end + 1;
-        if (pos + 4 + 8 + 1 + 2 + 1 + 2 + 2 + 1 + 10 > init_pkt.len) return s.protoFail();
-        pos += 4; // connection id
+        if (pos + @sizeOf(GreetingAfterVersion) > init_pkt.len) return s.protoFail();
+        const greeting: *const GreetingAfterVersion = @ptrCast(init_pkt[pos..][0..@sizeOf(GreetingAfterVersion)]);
+        pos += @sizeOf(GreetingAfterVersion);
+        s.status_flags = std.mem.readInt(u16, &greeting.status, .little);
+        const server_caps = std.mem.readInt(u32, &(greeting.capabilities_low ++ greeting.capabilities_high), .little);
+        const auth_data_len = greeting.auth_data_len;
         var salt_buf: [32]u8 = undefined;
-        @memcpy(salt_buf[0..8], init_pkt[pos .. pos + 8]);
-        pos += 8 + 1; // salt1 + filler
-        const cap_lo = std.mem.readInt(u16, init_pkt[pos..][0..2], .little);
-        pos += 2 + 1; // cap_lo + charset
-        s.status_flags = std.mem.readInt(u16, init_pkt[pos..][0..2], .little);
-        pos += 2;
-        const cap_hi = std.mem.readInt(u16, init_pkt[pos..][0..2], .little);
-        pos += 2;
-        const server_caps: u32 = @as(u32, cap_lo) | (@as(u32, cap_hi) << 16);
-        const auth_data_len = init_pkt[pos];
-        pos += 1 + 10; // auth_len + reserved
+        salt_buf[0..8].* = greeting.salt;
         var salt_len: usize = 8;
         if ((server_caps & cap_secure_connection) != 0) {
             const part2_len = @max(@as(usize, 13), if (auth_data_len > 8) @as(usize, auth_data_len) - 8 else 0);
@@ -398,7 +446,7 @@ const State = struct {
             var ssl_req: [32]u8 = @splat(0);
             std.mem.writeInt(u32, ssl_req[0..4], caps, .little);
             std.mem.writeInt(u32, ssl_req[4..8], @intCast(@min(cfg.max_packet_bytes, max_single_packet)), .little);
-            ssl_req[8] = 45; // utf8mb4_general_ci
+            ssl_req[8] = charset_utf8mb4_general_ci;
             try s.writePacket(&seq, &ssl_req);
             try s.transport.upgradeTls(s.gpa, s.io, cfg.host, cfg.sslmode);
         }
@@ -408,7 +456,7 @@ const State = struct {
         var fixed: [32]u8 = @splat(0);
         std.mem.writeInt(u32, fixed[0..4], caps, .little);
         std.mem.writeInt(u32, fixed[4..8], @intCast(@min(cfg.max_packet_bytes, max_single_packet)), .little);
-        fixed[8] = 45; // utf8mb4
+        fixed[8] = charset_utf8mb4_general_ci;
         try resp.appendSlice(s.gpa, &fixed);
         try resp.appendSlice(s.gpa, cfg.user);
         try resp.append(s.gpa, 0);
@@ -429,13 +477,13 @@ const State = struct {
             const pkt = try s.readPacket(&seq);
             if (pkt.len == 0) return s.protoFail();
             switch (pkt[0]) {
-                0x00 => return s.parseOk(pkt),
-                0xff => return s.parseErr(pkt),
-                0x01 => { // AuthMoreData (caching_sha2_password)
+                header_ok => return s.parseOk(pkt),
+                header_err => return s.parseErr(pkt),
+                header_auth_more_data => {
                     if (pkt.len < 2) return s.protoFail();
-                    if (pkt[1] == 0x03) {
+                    if (pkt[1] == sha2_fast_auth_success) {
                         continue;
-                    } else if (pkt[1] == 0x04) {
+                    } else if (pkt[1] == sha2_full_auth) {
                         if (!bazig_db.mayRevealPassword(cfg.host, cfg.sslmode, cfg.allow_insecure_auth)) return error.InsecureAuth;
                         if (s.transport.tls_client != null) {
                             var pwd_pkt: std.ArrayList(u8) = .empty;
@@ -444,16 +492,16 @@ const State = struct {
                             try pwd_pkt.append(s.gpa, 0);
                             try s.writePacket(&seq, pwd_pkt.items);
                         } else {
-                            try s.writePacket(&seq, &.{0x02});
+                            try s.writePacket(&seq, &.{sha2_request_public_key});
                             const key_pkt = try s.readPacket(&seq);
-                            if (key_pkt.len < 2 or key_pkt[0] != 0x01) return error.AuthFailed;
+                            if (key_pkt.len < 2 or key_pkt[0] != header_auth_more_data) return error.AuthFailed;
                             var enc_buf: [512]u8 = undefined;
                             const encrypted = try auth.encryptPasswordPem(s.io, key_pkt[1..], cfg.password, salt_buf[0..salt_len], &enc_buf);
                             try s.writePacket(&seq, encrypted);
                         }
                     } else return error.AuthFailed;
                 },
-                0xfe => { // AuthSwitchRequest
+                header_auth_switch => {
                     const end = std.mem.findScalarPos(u8, pkt, 1, 0) orelse return s.protoFail();
                     const new_plugin = pkt[1..end];
                     var new_salt = if (end + 1 < pkt.len) pkt[end + 1 ..] else "";
@@ -468,15 +516,15 @@ const State = struct {
 
     fn prepareStmt(s: *State, sql: []const u8) bazig_db.Error!struct { stmt_id: u32, num_params: u16 } {
         s.cmd_buf.clearRetainingCapacity();
-        s.cmd_buf.append(s.gpa, 0x16) catch return error.OutOfMemory;
+        s.cmd_buf.append(s.gpa, com_stmt_prepare) catch return error.OutOfMemory;
         s.cmd_buf.appendSlice(s.gpa, sql) catch return error.OutOfMemory;
         var seq: u8 = 0;
         try s.writePacket(&seq, s.cmd_buf.items);
 
         const prep_pkt = try s.readPacket(null);
         if (prep_pkt.len == 0) return s.protoFail();
-        if (prep_pkt[0] == 0xff) return s.parseErr(prep_pkt);
-        if (prep_pkt[0] != 0x00 or prep_pkt.len < 12) return s.protoFail();
+        if (prep_pkt[0] == header_err) return s.parseErr(prep_pkt);
+        if (prep_pkt[0] != header_ok or prep_pkt.len < 12) return s.protoFail();
         const stmt_id = std.mem.readInt(u32, prep_pkt[1..5], .little);
         const num_cols = std.mem.readInt(u16, prep_pkt[5..7], .little);
         const num_params = std.mem.readInt(u16, prep_pkt[7..9], .little);
@@ -519,10 +567,12 @@ const State = struct {
 
             const cmd = &s.cmd_buf;
             cmd.clearRetainingCapacity();
-            cmd.append(s.gpa, 0x17) catch return error.OutOfMemory;
+            cmd.append(s.gpa, com_stmt_execute) catch return error.OutOfMemory;
             appendIntLe(cmd, s.gpa, u32, stmt_id) catch return error.OutOfMemory;
-            cmd.append(s.gpa, 0) catch return error.OutOfMemory; // flags
-            appendIntLe(cmd, s.gpa, u32, 1) catch return error.OutOfMemory; // iteration_count
+            const no_cursor: u8 = 0;
+            cmd.append(s.gpa, no_cursor) catch return error.OutOfMemory;
+            const iterations: u32 = 1;
+            appendIntLe(cmd, s.gpa, u32, iterations) catch return error.OutOfMemory;
             if (params.len > 0) {
                 const bitmap_len = (params.len + 7) / 8;
                 const bm_start = cmd.items.len;
@@ -530,15 +580,16 @@ const State = struct {
                 for (params, 0..) |p, i| {
                     if (p == .null) cmd.items[bm_start + i / 8] |= @as(u8, 1) << @intCast(i % 8);
                 }
-                cmd.append(s.gpa, 1) catch return error.OutOfMemory; // new_params_bind_flag
+                const types_follow: u8 = 1;
+                cmd.append(s.gpa, types_follow) catch return error.OutOfMemory;
                 for (params) |p| {
                     const tcode: u8 = switch (p) {
-                        .null => 0x06,
-                        .bool => 0x01,
-                        .int => 0x08,
-                        .real => 0x05,
-                        .text => 0xfd,
-                        .blob => 0xfc,
+                        .null => type_null,
+                        .bool => type_tiny,
+                        .int => type_longlong,
+                        .real => type_double,
+                        .text => type_var_string,
+                        .blob => type_blob,
                     };
                     cmd.appendSlice(s.gpa, &.{ tcode, 0x00 }) catch return error.OutOfMemory;
                 }
@@ -560,11 +611,10 @@ const State = struct {
 
             const first = try s.readPacket(null);
             if (first.len == 0) return s.protoFail();
-            if (first[0] == 0xff) {
-                // Re-prepare once if the server invalidated a cached statement (e.g. after DDL).
+            if (first[0] == header_err) {
                 if (!retried and cached_idx != null and first.len >= 3) {
                     const code = std.mem.readInt(u16, first[1..3], .little);
-                    if (code == 1243 or code == 1615) {
+                    if (code == er_unknown_stmt_handler or code == er_need_reprepare) {
                         const entry = s.stmt_cache[cached_idx.?].?;
                         s.closeStmt(entry.stmt_id);
                         s.gpa.free(entry.sql);
@@ -575,7 +625,7 @@ const State = struct {
                 }
                 return s.parseErr(first);
             }
-            if (first[0] == 0x00) return s.parseOk(first);
+            if (first[0] == header_ok) return s.parseOk(first);
 
             var pos: usize = 0;
             const col_count = readLenEncInt(first, &pos) orelse return s.protoFail();
@@ -590,12 +640,12 @@ const State = struct {
             while (true) {
                 const pkt = try s.readPacket(null);
                 if (pkt.len == 0) return s.protoFail();
-                if (pkt[0] == 0xff) return s.parseErr(pkt);
+                if (pkt[0] == header_err) return s.parseErr(pkt);
                 if (isEof(pkt)) {
                     if (pkt.len >= 5) s.status_flags = std.mem.readInt(u16, pkt[3..5], .little);
                     break;
                 }
-                if (pkt[0] != 0x00) return s.protoFail();
+                if (pkt[0] != header_ok) return s.protoFail();
                 saw_row = true;
                 if (!expect_no_rows) try s.parseBinaryRow(pkt);
             }
@@ -613,7 +663,7 @@ const State = struct {
         s.clearStmtCache(true);
         s.clearResults();
         s.cmd_buf.clearRetainingCapacity();
-        s.cmd_buf.append(s.gpa, 0x03) catch return error.OutOfMemory; // COM_QUERY
+        s.cmd_buf.append(s.gpa, com_query) catch return error.OutOfMemory;
         s.cmd_buf.appendSlice(s.gpa, sql) catch return error.OutOfMemory;
         var seq: u8 = 0;
         try s.writePacket(&seq, s.cmd_buf.items);
@@ -621,8 +671,8 @@ const State = struct {
         while (true) {
             const pkt = try s.readPacket(null);
             if (pkt.len == 0) return s.protoFail();
-            if (pkt[0] == 0xff) return s.parseErr(pkt);
-            if (pkt[0] == 0x00) {
+            if (pkt[0] == header_err) return s.parseErr(pkt);
+            if (pkt[0] == header_ok) {
                 try s.parseOk(pkt);
             } else {
                 var pos: usize = 0;
@@ -632,7 +682,7 @@ const State = struct {
                 while (true) {
                     const rp = try s.readPacket(null);
                     if (rp.len == 0) return s.protoFail();
-                    if (rp[0] == 0xff) return s.parseErr(rp);
+                    if (rp[0] == header_err) return s.parseErr(rp);
                     if (isEof(rp)) {
                         if (rp.len >= 5) s.status_flags = std.mem.readInt(u16, rp[3..5], .little);
                         break;
@@ -648,14 +698,12 @@ const State = struct {
         for (0..4) |_| _ = readLenEncSlice(pkt, &pos) orelse return s.protoFail();
         const name_raw = readLenEncSlice(pkt, &pos) orelse return s.protoFail();
         _ = readLenEncSlice(pkt, &pos) orelse return s.protoFail();
-        if (pos + 1 + 2 + 4 + 1 + 2 > pkt.len) return s.protoFail();
-        pos += 1 + 2 + 4; // fixed_len(0x0c) + charset(2) + col_len(4)
-        const field_type = pkt[pos];
-        pos += 1;
-        const flags = std.mem.readInt(u16, pkt[pos..][0..2], .little);
+        if (pos + @sizeOf(ColumnAfterNames) > pkt.len) return s.protoFail();
+        const column: *const ColumnAfterNames = @ptrCast(pkt[pos..][0..@sizeOf(ColumnAfterNames)]);
+        const flags = std.mem.readInt(u16, &column.flags, .little);
         const name_start = s.col_names.items.len;
         s.col_names.appendSlice(s.gpa, name_raw) catch return error.OutOfMemory;
-        s.columns.append(s.gpa, .{ .name_start = name_start, .name_len = name_raw.len, .field_type = field_type, .flags = flags }) catch return error.OutOfMemory;
+        s.columns.append(s.gpa, .{ .name_start = name_start, .name_len = name_raw.len, .field_type = column.field_type, .flags = flags }) catch return error.OutOfMemory;
     }
 
     fn parseBinaryRow(s: *State, pkt: []const u8) bazig_db.Error!void {
@@ -672,37 +720,37 @@ const State = struct {
             }
             const unsigned = (col.flags & flag_unsigned) != 0;
             const cell: Cell = switch (col.field_type) {
-                0x01 => blk: { // TINY
+                type_tiny => blk: {
                     if (pos + 1 > pkt.len) return s.protoFail();
                     const b = pkt[pos];
                     pos += 1;
                     break :blk .{ .int = if (unsigned) @as(i64, b) else @as(i64, @as(i8, @bitCast(b))) };
                 },
-                0x02, 0x0d => blk: { // SHORT / YEAR
+                type_short, type_year => blk: {
                     if (pos + 2 > pkt.len) return s.protoFail();
                     const v = std.mem.readInt(u16, pkt[pos..][0..2], .little);
                     pos += 2;
                     break :blk .{ .int = if (unsigned) @as(i64, v) else @as(i64, @as(i16, @bitCast(v))) };
                 },
-                0x03, 0x09 => blk: { // LONG / INT24
+                type_long, type_int24 => blk: {
                     if (pos + 4 > pkt.len) return s.protoFail();
                     const v = std.mem.readInt(u32, pkt[pos..][0..4], .little);
                     pos += 4;
                     break :blk .{ .int = if (unsigned) @as(i64, v) else @as(i64, @as(i32, @bitCast(v))) };
                 },
-                0x08 => blk: { // LONGLONG
+                type_longlong => blk: {
                     if (pos + 8 > pkt.len) return s.protoFail();
                     const v = std.mem.readInt(i64, pkt[pos..][0..8], .little);
                     pos += 8;
                     break :blk .{ .int = v };
                 },
-                0x04 => blk: { // FLOAT
+                type_float => blk: {
                     if (pos + 4 > pkt.len) return s.protoFail();
                     const bits = std.mem.readInt(u32, pkt[pos..][0..4], .little);
                     pos += 4;
                     break :blk .{ .real = @as(f64, @as(f32, @bitCast(bits))) };
                 },
-                0x05 => blk: { // DOUBLE
+                type_double => blk: {
                     if (pos + 8 > pkt.len) return s.protoFail();
                     const bits = std.mem.readInt(u64, pkt[pos..][0..8], .little);
                     pos += 8;
@@ -733,7 +781,7 @@ fn computeAuthResponse(plugin: []const u8, password: []const u8, salt: []const u
 }
 
 fn isEof(pkt: []const u8) bool {
-    return pkt.len > 0 and pkt[0] == 0xfe and pkt.len < 9;
+    return pkt.len > 0 and pkt[0] == header_eof and pkt.len < 9;
 }
 
 fn appendIntLe(buf: *std.ArrayList(u8), gpa: std.mem.Allocator, comptime T: type, val: T) !void {
@@ -817,7 +865,7 @@ pub const Connection = struct {
     pub fn close(conn: *Connection) void {
         if (!conn.state.broken) {
             var seq: u8 = 0;
-            conn.state.writePacket(&seq, &.{0x01}) catch {};
+            conn.state.writePacket(&seq, &.{com_quit}) catch {};
         }
         conn.state.deinit();
         conn.* = undefined;

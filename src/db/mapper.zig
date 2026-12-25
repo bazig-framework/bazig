@@ -8,8 +8,6 @@ const Rows = root.Rows;
 const Value = root.Value;
 const toValue = @import("query.zig").toValue;
 
-/// Call `deinit(gpa)` when allocated with a general-purpose allocator; optional when allocated in a
-/// request arena.
 pub fn Result(comptime T: type) type {
     return struct {
         value: T,
@@ -21,8 +19,6 @@ pub fn Result(comptime T: type) type {
     };
 }
 
-/// Owned list of hydrated models. Call `deinit(gpa)` when allocated with a general-purpose
-/// allocator; optional when allocated in a request arena.
 pub fn List(comptime T: type) type {
     return struct {
         items: []T,
@@ -225,7 +221,7 @@ pub fn delete(comptime Model: type, conn: Conn, id: PkType(Model)) !bool {
     return conn.changes() > 0;
 }
 
-/// Hydrate all rows from an open cursor into an owned `List(Model)`.
+/// Reads `rows` to the end. The caller still closes it.
 pub fn collect(comptime Model: type, rows: *Rows, alloc: std.mem.Allocator) !List(Model) {
     var items: std.ArrayList(Model) = .empty;
     errdefer {

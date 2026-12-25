@@ -57,7 +57,6 @@ fn exerciseCrud(conn: db.Conn, gpa: std.mem.Allocator) !void {
     });
     try t.expect(id1 > 0 and id2 > id1);
 
-    // Duplicate unique slug returns error.Constraint.
     try t.expectError(error.Constraint, db.insert(Article, conn, .{
         .slug = "hello-orm",
         .title = "Dup",

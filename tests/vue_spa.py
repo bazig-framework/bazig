@@ -92,7 +92,6 @@ class VueSpaStarter(unittest.TestCase):
         out_none = self.cli("new", "spa-none", "--vue", "--spa", "--ui=none")
         self.assertIn("npm ci", out_none)
 
-        # Refuse overwrite on existing project
         self.cli("new", "spa-default", "--vue", "--spa", ok=False)
 
         d_app = self.cwd / "spa-default"
@@ -260,7 +259,6 @@ class VueSpaStarter(unittest.TestCase):
                 fr_chunks = [k for k in manifest if k.endswith("fr/common.json")]
                 self.assertTrue(fr_chunks, f"Expected lazy fr/common.json chunk in manifest: {list(manifest)}")
 
-                # Verify private server domain never leaked into any built JS file
                 for asset in (app / "zig-out/public/build").rglob("*.js"):
                     text = asset.read_text(encoding="utf-8", errors="replace")
                     self.assertNotIn("PRIVATE_SERVER_AUDIT_MARKER", text)

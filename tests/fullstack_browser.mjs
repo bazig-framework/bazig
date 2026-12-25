@@ -231,7 +231,6 @@ try {
     await waitFor(`location.pathname === "/login" && Boolean(document.querySelector('[data-testid="account-email"]'))`, "login after logout");
   }
 
-  // Alice registers and verifies through native forms with CSRF.
   await registerAndLogin("alice", "alice@example.test", true);
   assert.equal(await evaluate(`document.querySelector('a[href="#main-content"]') !== null`), true);
 

@@ -64,7 +64,6 @@ fn digest(token: []const u8) [32]u8 {
     return hash;
 }
 
-/// The browser token and the CSRF token of a new session.
 pub const Issued = struct { token: Token, csrf: Token };
 
 /// Create a session that expires `lifetime` seconds after `now`, deleting expired sessions and

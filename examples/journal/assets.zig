@@ -1,4 +1,3 @@
-//! Journal's static assets.
 const std = @import("std");
 const bazig = @import("bazig");
 const assets = @import("bazig_assets");
@@ -66,7 +65,6 @@ pub const Assets = struct {
         }
     }
 
-    /// Release every owned manifest, string and directory handle.
     pub fn deinit(self: *Assets) void {
         if (self.dev_url) |url| self.gpa.free(url);
         if (self.editor) |*ed| {

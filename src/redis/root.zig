@@ -364,6 +364,7 @@ pub const Connection = struct {
         return c.command(gpa, cmd);
     }
 
+    /// The caller owns the returned copy.
     pub fn get(c: *Connection, gpa: Allocator, key: Bytes) !?[]u8 {
         var reply = try c.command(gpa, &.{ "GET", key });
         defer reply.deinit();

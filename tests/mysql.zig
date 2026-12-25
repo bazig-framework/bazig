@@ -41,6 +41,18 @@ test "mysql URL parser reads allow_insecure_auth" {
     try t.expectError(error.InvalidUrl, mysql.Config.parseUrl(t.allocator, "mysql://u:p@db.example.com/app?allow_insecure_auth=1"));
 }
 
+const com_quit = 0x01;
+const com_stmt_prepare = 0x16;
+const com_stmt_execute = 0x17;
+const com_stmt_close = 0x19;
+const type_tiny = 0x01;
+const type_longlong = 0x08;
+const type_var_string = 0xfd;
+const charset_utf8mb4_general_ci = 45;
+
+const ok_packet = [_]u8{ 0x00, 0, 0, 0x02, 0x00, 0, 0 };
+const eof_packet = [_]u8{ 0xfe, 0, 0, 0x02, 0x00 };
+
 fn writePkt(w: *std.Io.Writer, seq: u8, payload: []const u8) !void {
     const len: u32 = @intCast(payload.len);
     try w.writeAll(&.{ @intCast(len & 0xff), @intCast((len >> 8) & 0xff), @intCast((len >> 16) & 0xff), seq });
@@ -58,36 +70,42 @@ fn readPkt(r: *std.Io.Reader, buf: []u8) !struct { seq: u8, payload: []const u8 
 fn writeColDef(w: *std.Io.Writer, seq: u8, name: []const u8, field_type: u8) !void {
     var buf: [128]u8 = undefined;
     var cw: std.Io.Writer = .fixed(&buf);
-    try cw.writeAll(&.{ 3, 'd', 'e', 'f', 0, 0, 0 });
+    const no_schema_or_tables = [_]u8{ 0, 0, 0 };
+    const no_original_name = 0;
+    const fixed_len = 12;
+    const display_len = 255;
+    try cw.writeAll("\x03def" ++ no_schema_or_tables);
     try cw.writeByte(@intCast(name.len));
     try cw.writeAll(name);
-    try cw.writeByte(0); // org_name
-    try cw.writeByte(0x0c); // fixed fields len
-    try cw.writeInt(u16, 45, .little); // utf8mb4
-    try cw.writeInt(u32, 255, .little); // col len
+    try cw.writeAll(&.{ no_original_name, fixed_len });
+    try cw.writeInt(u16, charset_utf8mb4_general_ci, .little);
+    try cw.writeInt(u32, display_len, .little);
     try cw.writeByte(field_type);
-    try cw.writeInt(u16, 0, .little); // flags
-    try cw.writeByte(0); // decimals
-    try cw.writeInt(u16, 0, .little); // filler
+    const flags_decimals_and_filler: [5]u8 = @splat(0);
+    try cw.writeAll(&flags_decimals_and_filler);
     try writePkt(w, seq, cw.buffered());
 }
 
 fn writeHandshake(out: *std.Io.Writer) !void {
     var hs: [128]u8 = undefined;
     var hw: std.Io.Writer = .fixed(&hs);
-    try hw.writeByte(10); // protocol
+    const protocol_version = 10;
+    const connection_id = 1;
+    const salt = .{ "12345678\x00", "abcdefghijkl\x00" };
+    const capabilities_without_tls = 0x000f_f7ff;
+    const autocommit = 0x0002;
+    const reserved: [10]u8 = @splat(0);
+    try hw.writeByte(protocol_version);
     try hw.writeAll("9.6.0-mock\x00");
-    try hw.writeInt(u32, 1, .little); // conn id
-    try hw.writeAll("12345678"); // salt part 1
-    try hw.writeByte(0);
-    try hw.writeInt(u16, 0xf7ff, .little); // caps low
-    try hw.writeByte(45); // charset
-    try hw.writeInt(u16, 0x0002, .little); // status
-    try hw.writeInt(u16, 0x000f, .little); // caps high
-    try hw.writeByte(21); // auth plugin data len
-    const zeros: [10]u8 = @splat(0);
-    try hw.writeAll(&zeros);
-    try hw.writeAll("abcdefghijkl\x00");
+    try hw.writeInt(u32, connection_id, .little);
+    try hw.writeAll(salt[0]);
+    try hw.writeInt(u16, @truncate(capabilities_without_tls), .little);
+    try hw.writeByte(charset_utf8mb4_general_ci);
+    try hw.writeInt(u16, autocommit, .little);
+    try hw.writeInt(u16, capabilities_without_tls >> 16, .little);
+    try hw.writeByte("12345678".len + salt[1].len);
+    try hw.writeAll(&reserved);
+    try hw.writeAll(salt[1]);
     try hw.writeAll("caching_sha2_password\x00");
     try writePkt(out, 0, hw.buffered());
     try out.flush();
@@ -107,52 +125,53 @@ fn mockMysqlServer(listener: *std.Io.net.Server, io: std.Io) void {
     writeHandshake(out) catch return;
 
     _ = readPkt(in, &scratch) catch return;
-    writePkt(out, 2, &.{ 0x00, 0, 0, 0x02, 0x00, 0, 0 }) catch return;
+    writePkt(out, 2, &ok_packet) catch return;
     out.flush() catch return;
 
     const prep = readPkt(in, &scratch) catch return;
-    if (prep.payload.len == 0 or prep.payload[0] != 0x16) return;
+    if (prep.payload.len == 0 or prep.payload[0] != com_stmt_prepare) return;
     writePkt(out, 1, &.{ 0x00, 1, 0, 0, 0, 3, 0, 1, 0, 0, 0, 0 }) catch return;
-    writeColDef(out, 2, "?", 0x08) catch return;
-    writePkt(out, 3, &.{ 0xfe, 0, 0, 0x02, 0x00 }) catch return;
-    writeColDef(out, 4, "id", 0x08) catch return;
-    writeColDef(out, 5, "ok", 0x01) catch return;
-    writeColDef(out, 6, "name", 0xfd) catch return;
-    writePkt(out, 7, &.{ 0xfe, 0, 0, 0x02, 0x00 }) catch return;
+    writeColDef(out, 2, "?", type_longlong) catch return;
+    writePkt(out, 3, &eof_packet) catch return;
+    writeColDef(out, 4, "id", type_longlong) catch return;
+    writeColDef(out, 5, "ok", type_tiny) catch return;
+    writeColDef(out, 6, "name", type_var_string) catch return;
+    writePkt(out, 7, &eof_packet) catch return;
     out.flush() catch return;
 
     for (0..3) |i| {
         const exec_pkt = readPkt(in, &scratch) catch return;
-        if (exec_pkt.payload.len == 0 or exec_pkt.payload[0] != 0x17) return;
-        writePkt(out, 1, &.{3}) catch return; // 3 cols
-        writeColDef(out, 2, "id", 0x08) catch return;
-        writeColDef(out, 3, "ok", 0x01) catch return;
-        writeColDef(out, 4, "name", 0xfd) catch return;
-        writePkt(out, 5, &.{ 0xfe, 0, 0, 0x02, 0x00 }) catch return;
+        if (exec_pkt.payload.len == 0 or exec_pkt.payload[0] != com_stmt_execute) return;
+        const column_count = 3;
+        writePkt(out, 1, &.{column_count}) catch return;
+        writeColDef(out, 2, "id", type_longlong) catch return;
+        writeColDef(out, 3, "ok", type_tiny) catch return;
+        writeColDef(out, 4, "name", type_var_string) catch return;
+        writePkt(out, 5, &eof_packet) catch return;
         var row_buf: [64]u8 = undefined;
         var rw: std.Io.Writer = .fixed(&row_buf);
-        rw.writeByte(0x00) catch return; // binary row header
-        rw.writeByte(0x00) catch return;
+        const row_header = 0x00;
+        const null_bitmap = 0x00;
+        rw.writeAll(&.{ row_header, null_bitmap }) catch return;
         rw.writeInt(i64, 42, .little) catch return;
         rw.writeByte(1) catch return;
         rw.writeByte(3) catch return;
         rw.writeAll("Ada") catch return;
         writePkt(out, 6, rw.buffered()) catch return;
         if (i == 0) {
-            // Lock timeout after a partial result.
-            writePkt(out, 7, &.{ 0xff, 0xb5, 0x04 }) catch return;
-        } else writePkt(out, 7, &.{ 0xfe, 0, 0, 0x02, 0x00 }) catch return;
+            const lock_wait_timeout = [_]u8{ 0xff, 0xb5, 0x04 };
+            writePkt(out, 7, &lock_wait_timeout) catch return;
+        } else writePkt(out, 7, &eof_packet) catch return;
         out.flush() catch return;
     }
 
-    // Repeated execution of the same SQL reuses cached stmt_id without COM_STMT_PREPARE.
     const exec_pkt2 = readPkt(in, &scratch) catch return;
-    if (exec_pkt2.payload.len == 0 or exec_pkt2.payload[0] != 0x17) return;
-    writePkt(out, 1, &.{ 0x00, 0, 0, 0x02, 0x00, 0, 0 }) catch return;
+    if (exec_pkt2.payload.len == 0 or exec_pkt2.payload[0] != com_stmt_execute) return;
+    writePkt(out, 1, &ok_packet) catch return;
     out.flush() catch return;
 
     const prep2 = readPkt(in, &scratch) catch return;
-    if (prep2.payload.len > 0 and prep2.payload[0] == 0x16) {
+    if (prep2.payload.len > 0 and prep2.payload[0] == com_stmt_prepare) {
         var err_buf: [64]u8 = undefined;
         var ew: std.Io.Writer = .fixed(&err_buf);
         ew.writeByte(0xff) catch return;
@@ -210,7 +229,7 @@ test "mysql wire client authenticates, executes binary statements and maps error
     try t.expectEqual(42, try rows2.int(0));
     try t.expect(!try rows2.next());
 
-    // Repeated SQL hits the per-connection statement cache (verified by mock expecting 0x17 directly).
+    // The mock server hangs up if this prepares the statement again.
     try d.exec("SELECT id, ok, name FROM demo WHERE id = ?", &.{.{ .int = 42 }});
     // Binding count mismatch is rejected from cached metadata without touching the wire.
     try t.expectError(error.BindingCount, d.exec("SELECT id, ok, name FROM demo WHERE id = ?", &.{}));
@@ -255,19 +274,22 @@ fn fullAuthServer(listener: *std.Io.net.Server, io: std.Io, got_secret: *bool) v
         writeHandshake(out) catch continue;
         _ = readPkt(in, &scratch) catch continue;
         served += 1;
-        writePkt(out, 2, &.{ 0x01, 0x04 }) catch continue; // AuthMoreData: perform full authentication
+        const auth_more_data = 0x01;
+        const full_authentication = 0x04;
+        const request_public_key = 0x02;
+        writePkt(out, 2, &.{ auth_more_data, full_authentication }) catch continue;
         out.flush() catch continue;
         var req = readPkt(in, &scratch) catch continue;
         got_secret.* = true;
-        if (req.payload.len == 1 and req.payload[0] == 0x02) {
+        if (req.payload.len == 1 and req.payload[0] == request_public_key) {
             var key: [1 + test_public_key.len]u8 = undefined;
-            key[0] = 0x01;
+            key[0] = auth_more_data;
             @memcpy(key[1..], test_public_key);
             writePkt(out, req.seq + 1, &key) catch continue;
             out.flush() catch continue;
             req = readPkt(in, &scratch) catch continue;
         }
-        writePkt(out, req.seq + 1, &.{ 0x00, 0, 0, 0x02, 0x00, 0, 0 }) catch continue;
+        writePkt(out, req.seq + 1, &ok_packet) catch continue;
         out.flush() catch continue;
         _ = readPkt(in, &scratch) catch {};
     }
@@ -435,7 +457,7 @@ fn cacheMockServer(listener: *std.Io.net.Server, io: std.Io, stats: *StmtStats) 
 
     writeHandshake(out) catch return;
     _ = readPkt(in, &scratch) catch return;
-    writePkt(out, 2, &.{ 0x00, 0, 0, 0x02, 0x00, 0, 0 }) catch return;
+    writePkt(out, 2, &ok_packet) catch return;
     out.flush() catch return;
 
     var next_id: u32 = 1;
@@ -443,8 +465,8 @@ fn cacheMockServer(listener: *std.Io.net.Server, io: std.Io, stats: *StmtStats) 
         const pkt = readPkt(in, &scratch) catch return;
         if (pkt.payload.len == 0) return;
         switch (pkt.payload[0]) {
-            0x01 => return, // COM_QUIT
-            0x16 => { // COM_STMT_PREPARE
+            com_quit => return,
+            com_stmt_prepare => {
                 stats.prepares += 1;
                 const id = next_id;
                 next_id += 1;
@@ -453,7 +475,7 @@ fn cacheMockServer(listener: *std.Io.net.Server, io: std.Io, stats: *StmtStats) 
                 writePkt(out, 1, &ok) catch return;
                 out.flush() catch return;
             },
-            0x17 => { // COM_STMT_EXECUTE
+            com_stmt_execute => {
                 stats.executes += 1;
                 const id = std.mem.readInt(u32, pkt.payload[1..5], .little);
                 if (!stats.injected_reprepare and id == 2 and stats.executes > 33) {
@@ -466,13 +488,11 @@ fn cacheMockServer(listener: *std.Io.net.Server, io: std.Io, stats: *StmtStats) 
                     writePkt(out, 1, ew.buffered()) catch return;
                     out.flush() catch return;
                 } else {
-                    writePkt(out, 1, &.{ 0x00, 0, 0, 0x02, 0x00, 0, 0 }) catch return;
+                    writePkt(out, 1, &ok_packet) catch return;
                     out.flush() catch return;
                 }
             },
-            0x19 => { // COM_STMT_CLOSE (no server reply)
-                stats.closes += 1;
-            },
+            com_stmt_close => stats.closes += 1,
             else => return,
         }
     }
@@ -500,22 +520,20 @@ test "mysql statement cache evicts LRU with COM_STMT_CLOSE and re-prepares on 16
     const d = conn.db();
 
     var sql_buf: [32]u8 = undefined;
-    // Fill all 32 slots + trigger 1 LRU eviction (33 distinct statements).
-    for (0..33) |i| {
+    const cache_slots = 32;
+    const evicted = 1;
+    const invalidated = 1;
+    for (0..cache_slots + evicted) |i| {
         const sql = try std.fmt.bufPrint(&sql_buf, "SELECT {d}", .{i});
         try d.exec(sql, &.{});
     }
-    // Re-running "SELECT 1" (stmt_id 2) hits cache, receives 1615, evicts & re-prepares once.
-    try d.exec("SELECT 1", &.{});
-    // Running it again now hits the re-prepared entry without another prepare.
-    try d.exec("SELECT 1", &.{});
+    for (0..2) |_| try d.exec("SELECT 1", &.{});
 
     conn.close();
     closed = true;
     task.await(t.io);
-    try t.expectEqual(@as(u32, 34), stats.prepares);
-    // One eviction plus the statement replaced after 1615.
-    try t.expectEqual(@as(u32, 2), stats.closes);
+    try t.expectEqual(cache_slots + evicted + invalidated, stats.prepares);
+    try t.expectEqual(evicted + invalidated, stats.closes);
     try t.expect(stats.injected_reprepare);
 }
 

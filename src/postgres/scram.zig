@@ -100,7 +100,6 @@ pub const Client = struct {
         return std.fmt.bufPrint(out, "{s},p={s}", .{ final_no_proof, &proof_b64 }) catch return error.Protocol;
     }
 
-    /// Verify `server-final-message` (`v=<base64>`) in constant time.
     pub fn verifyServerFinal(c: *const Client, server_final: []const u8) !void {
         if (!c.has_expected) return error.Protocol;
         if (!std.mem.startsWith(u8, server_final, "v=")) return error.Protocol;

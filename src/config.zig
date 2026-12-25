@@ -12,18 +12,18 @@ scratch_bytes: usize = 32 * 1024,
 header_ms: u32 = 10_000,
 request_ms: u32 = 30_000,
 drain_ms: u32 = 5000,
-/// Concurrent Server-Sent Event streams.
+/// Open event streams and WebSockets together, across every route.
 streams: u16 = 256,
 heartbeat_ms: u32 = 15_000,
 diagnostics: bool = false,
 development: bool = false,
 metrics_addr: ?std.Io.net.IpAddress = null,
-/// It must outlive them. When `metrics_addr` is set and this is null, the server owns a registry
-/// for HTTP and SSE metrics.
+/// Borrowed: it must outlive the server. When `metrics_addr` is set and this is null, the server
+/// owns a registry for HTTP and SSE metrics.
 metrics: ?*@import("metrics.zig").Registry = null,
 access_log: ?*const fn (RequestLog) void = null,
-/// Enable only behind a proxy that sets or strips that header, so clients cannot tie their requests
-/// to others.
+/// Trust an inbound `X-Correlation-ID`. Enable only behind a proxy that sets or strips it, so
+/// clients cannot tie their requests to others.
 adopt_correlation: bool = false,
 trusted_proxies: TrustedProxies = .{},
 /// Linux with `-Dtls=openssl` only. Null serves plaintext HTTP.

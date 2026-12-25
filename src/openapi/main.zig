@@ -1,7 +1,3 @@
-//! bazig-openapi openapi write PATH replace PATH atomically bazig-openapi openapi check PATH exit 1
-//! when PATH is missing or differs bazig-openapi client write PATH the same for the TypeScript
-//! Fetch client bazig-openapi client check PATH bazig-openapi diff PATH exit 1 when the contracts
-//! break the document at PATH
 const std = @import("std");
 const openapi = @import("bazig_openapi");
 const api = @import("contracts").openapi;

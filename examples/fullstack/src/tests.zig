@@ -165,7 +165,6 @@ test "identity, policies, persistent CRUD, localization and notification deliver
     try t.expect(std.mem.indexOf(u8, alice_projects.body, "\"verified\":true") != null);
     try t.expect(!std.mem.eql(u8, alice_csrf, try csrfOf(first.body)));
 
-    // Validation errors are localized Problem Details; stale CSRF state is rejected.
     var stale = try api(&alice, .POST, "/api/projects", "0000000000000000000000000000000000000000000000000000000000000000", "{\"title\":\"Valid title\"}", null);
     defer stale.deinit();
     try stale.expectStatus(.forbidden);

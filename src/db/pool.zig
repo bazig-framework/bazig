@@ -1,4 +1,3 @@
-//! Callers must release every borrowed connection before calling `deinit`.
 const std = @import("std");
 const Io = std.Io;
 const Registry = @import("bazig").metrics.Registry;

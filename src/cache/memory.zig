@@ -147,9 +147,11 @@ fn read(m: *Memory, gpa: Allocator, key: Bytes, take: bool) !?[]u8 {
     return null;
 }
 
+/// The caller owns the returned copy.
 pub fn get(m: *Memory, gpa: Allocator, key: Bytes) !?[]u8 {
     return m.read(gpa, key, false);
 }
+/// The caller owns the returned copy.
 pub fn pull(m: *Memory, gpa: Allocator, key: Bytes) !?[]u8 {
     return m.read(gpa, key, true);
 }

@@ -17,11 +17,11 @@ Bazig aims to make a complete web application easy to build while leaving memory
 | Services | Memory/SQL/Redis 7/Valkey 8 cache, local/S3 storage, queues, events, mail, scheduler |
 | UI & APIs | Native `.bz.html` templates, i18n, Vue 3, Inertia, typed contracts, OpenAPI 3.1, TypeScript clients |
 | Security defaults | Loopback bind, `HttpOnly`/`SameSite=Lax`/`Secure` sessions, CSRF, Argon2id, key rotation |
-| License | MIT (0.1.0 pre-1.0) |
+| License | MIT (0.1.1 pre-1.0) |
 
 ## Status
 
-Bazig 0.1.0 is pre-1.0. It targets Zig 0.17.1, Windows development and Linux deployment. It covers HTTP/1.1, Server-Sent Events and WebSockets, SQLite, PostgreSQL and MySQL/MariaDB, account management, background services, native templates and Vue starters. See the [compatibility matrix](docs/compatibility.md) for the tested versions and platforms.
+Bazig 0.1.1 is pre-1.0. It targets Zig 0.17.1, Windows development and Linux deployment. It covers HTTP/1.1, Server-Sent Events and WebSockets, SQLite, PostgreSQL and MySQL/MariaDB, account management, background services, native templates and Vue starters. See the [compatibility matrix](docs/compatibility.md) for the tested versions and platforms.
 
 OTLP export and macOS are outside the supported scope. Run behind a buffering reverse proxy in production. Slow HTTP connections can hold a worker while the request or response is in progress. See [deployment](docs/deployment.md).
 
@@ -29,7 +29,7 @@ Minor releases can change the public API. A public symbol normally goes through 
 
 ## Statut
 
-Bazig 0.1.0 précède la version 1.0. Le framework utilise Zig 0.17.1 et cible le développement sous Windows et le déploiement sous Linux. Il couvre HTTP/1.1, les événements envoyés par le serveur (SSE) et WebSocket, SQLite, PostgreSQL et MySQL/MariaDB, la gestion des comptes, les services en arrière-plan, les modèles natifs et les projets de départ Vue. La [matrice de compatibilité](docs/fr/compatibilite.md) précise les versions et plateformes vérifiées.
+Bazig 0.1.1 précède la version 1.0. Le framework utilise Zig 0.17.1 et cible le développement sous Windows et le déploiement sous Linux. Il couvre HTTP/1.1, les événements envoyés par le serveur (SSE) et WebSocket, SQLite, PostgreSQL et MySQL/MariaDB, la gestion des comptes, les services en arrière-plan, les modèles natifs et les projets de départ Vue. La [matrice de compatibilité](docs/fr/compatibilite.md) précise les versions et plateformes vérifiées.
 
 L’export OTLP et macOS sont hors du périmètre pris en charge. En production, placez Bazig derrière un proxy inverse avec mise en mémoire tampon. Une connexion HTTP lente peut mobiliser un thread de traitement pendant la lecture de la requête ou l’envoi de la réponse. Voir le [guide de déploiement](docs/fr/deploiement.md).
 
@@ -137,7 +137,7 @@ zig build run
 The [example](examples/hello-world/main.zig) imports `bazig` and writes one JSON line to standard output.
 
 ```json
-{"framework":"Bazig","version":"0.1.0"}
+{"framework":"Bazig","version":"0.1.1"}
 ```
 
 The default build installs `bazig`, `hello-bazig`, `bazig-api`, `bazig-chat`, `bazig-web`, `bazig-journal`, `bazig-data`, `bazig-services`, `bazig-auth` and `bazig-fullstack` in `zig-out/bin`. The first build downloads the pinned SQLite source once into Zig's cache. No database server, JavaScript runtime or other network service is needed for SQLite; set `DB_DRIVER=postgres|mysql` and `DB_URL` on `bazig-data` to target PostgreSQL or MySQL/MariaDB.

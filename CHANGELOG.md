@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.1
 
 - **CLI:** `bazig serve` ignores `src/generated/`, so a build step that writes there no longer triggers another build. `bazig build --release` runs Vite only when `package.json` mentions it, so a project can keep a `package.json` for other tools. If your project runs Vite through another tool, list `vite` in `package.json`, or the release is built without the frontend.
 - **SQLite:** pooled connections reuse prepared statements and skip SQLite's own locking. Safe builds compile the bundled SQLite without undefined-behavior checks.

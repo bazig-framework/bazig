@@ -1,8 +1,8 @@
 # Démarrer avec Bazig
 
-<!-- source-sha256: 00fd441e3836d075eb3736f974b1569db64147b8266cb7a2b67c33c4d5726e27 -->
+<!-- source-sha256: 0dbd6090669889be751026c0d9a53f11fb63c95798d00b95453d6a5d6de9d4f6 -->
 
-Bazig est un framework web full-stack pour Zig 0.17.1. Le [statut du projet](../../README.md#statut) précise les fonctionnalités prises en charge et les limites de la version 0.1.0.
+Bazig est un framework web full-stack pour Zig 0.17.1. Le [statut du projet](../../README.md#statut) précise les fonctionnalités prises en charge et les limites de la version 0.1.1.
 
 [Documentation](https://www.bazig.tech/fr/docs) · [Référence API](https://www.bazig.tech/api) · [Mesures de performance](../engineering/benchmarking.md) · [Compatibilité](compatibilite.md) · [llms.txt](https://www.bazig.tech/llms.txt) · [Journal des modifications](../../CHANGELOG.md)
 
@@ -17,7 +17,7 @@ Bazig est un framework web full-stack pour Zig 0.17.1. Le [statut du projet](../
 | Services | Cache mémoire/SQL/Redis 7/Valkey 8, stockage local/S3, files d’attente, événements, courriel, planificateur |
 | Interfaces et API | Modèles natifs `.bz.html`, i18n, Vue 3, Inertia, contrats typés, OpenAPI 3.1, clients TypeScript |
 | Sécurité par défaut | Écoute sur `127.0.0.1`, sessions `HttpOnly`/`SameSite=Lax`/`Secure`, CSRF, Argon2id, rotation de clés |
-| Licence | MIT (0.1.0 pré-1.0) |
+| Licence | MIT (0.1.1 pré-1.0) |
 
 Pour créer une application et la mettre en production, suivez le [tutoriel](tutoriel.md) puis le [guide de déploiement](deploiement.md). Retrouvez aussi les guides sur [HTTP](http.md), les [données](donnees.md), l’[authentification](identite.md), la [compatibilité](compatibilite.md), la [stabilité de l’API](stabilite-api.md) et le [dépannage](depannage.md).
 

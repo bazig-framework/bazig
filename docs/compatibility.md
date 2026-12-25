@@ -1,6 +1,6 @@
 # Compatibility
 
-Bazig supports exactly one Zig version per minor release. Bazig 0.1.0 supports Zig 0.17.1.
+Bazig supports exactly one Zig version per minor release. Bazig 0.1.1 supports Zig 0.17.1.
 
 | Area | Supported | Evidence (2026-12-18) |
 | --- | --- | --- |

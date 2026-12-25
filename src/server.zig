@@ -1134,7 +1134,8 @@ fn setThreadedDeadline(server: *Server, slot: *Slot, ms: u32) void {
 fn serveThreaded(server: *Server, slot: *Slot, link: *sse.Link) !bool {
     if (tls_enabled) if (server.tls) |*tls_ctx| return server.serveThreadedTls(slot, link, tls_ctx);
     const io = server.io;
-    var output: [4096]u8 = undefined;
+    // Holds a typical page with its head, which then leaves in one packet.
+    var output: [16 * 1024]u8 = undefined;
     var in = link.socket.reader(io, slot.space.input);
     var out = link.socket.writer(io, &output);
     var wire = std.http.Server.init(&in.interface, &out.interface);

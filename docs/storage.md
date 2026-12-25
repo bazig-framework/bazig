@@ -41,7 +41,7 @@ A write whose reply is lost leaves a file that no error handler can be sure to d
 ## S3
 
 ```zig
-var client: std.http.Client = .{ .allocator = gpa, .io = io };
+var client: services.HttpClient = .{ .allocator = gpa, .io = io };
 defer client.deinit();
 const s3 = try storage.S3.init(&client, services.Clock.system(io), .{
     .endpoint = "https://s3.us-east-1.amazonaws.com",
@@ -55,7 +55,7 @@ const url = try s3.signedUrl(gpa, .GET, "articles/cover.jpg", 900);
 defer gpa.free(url);
 ```
 
-S3 borrows client, clock and all settings. Use a lowercase origin without a path. Path addressing is the default. Choose HTTPS for remote endpoints. Supply session_token for temporary credentials. Treat generated URLs as secrets. GET, PUT and HEAD links use [AWS Signature Version 4](https://docs.aws.amazon.com/IAM/latest/UserGuide/create-signed-request.html) and accept 1–604800 seconds. Earlier credential expiry still applies.
+S3 borrows client, clock and all settings. `services.HttpClient` has the API of `std.http.Client`, but https also refuses a certificate that no certificate authority issued. Use a lowercase origin without a path. Path addressing is the default. Choose HTTPS for remote endpoints. Supply session_token for temporary credentials. Treat generated URLs as secrets. GET, PUT and HEAD links use [AWS Signature Version 4](https://docs.aws.amazon.com/IAM/latest/UserGuide/create-signed-request.html) and accept 1–604800 seconds. Earlier credential expiry still applies.
 
 Use `var s3` and `s3.disk()` for the same operations as Local. The bucket must exist. Reads stream into the caller's writer. Writes buffer one part plus a byte of lookahead and accumulate bounded completion metadata. The default part is 5 MiB. Configure part_bytes between 5 MiB and 1 GiB. Respect the [provider's multipart limits](https://docs.aws.amazon.com/AmazonS3/latest/userguide/qfacts.html) and the driver's 10,000-part ceiling. Progress on write counts input consumed. After a known upload ID, failure triggers a best-effort abort. Configure bucket cleanup for abandoned uploads after process or network failure.
 

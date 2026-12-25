@@ -516,3 +516,65 @@ test "Sandbox refuses statements with open rows and still allows rollback" {
     try t.expectError(error.RowsOpen, conn.exec("INSERT INTO items VALUES(4)", &.{}));
     try tx.rollback();
 }
+
+const rsa_1024_certificate =
+    \\MIIB5TCCAU6gAwIBAgIUQMHSA+LFlIht1wGAjp0TXsIhANgwDQYJKoZIhvcNAQELBQAwFDESMBAGA1UEAwwJbG9jYWxob3N0
+    \\MCAXDTI2MTIyNTE4MDc0NVoYDzIxMjYxMjAxMTgwNzQ1WjAUMRIwEAYDVQQDDAlsb2NhbGhvc3QwgZ8wDQYJKoZIhvcNAQEB
+    \\BQADgY0AMIGJAoGBALgyjJc1GiUow5BXQXCBTpuaKyMElwpha22BEX9g6gZVrtKr+uW/7X9OLdDWjpJmgXvRbthmjd9TempO
+    \\dd+3oS7oNms3h/Gl8SNI415HsXScrw5r+nCVGQBMq9fyu+a200ujNpCyRjXZw+ROKH2UqgsDFwsoZCXZbivTlzQCMdkhAgMB
+    \\AAGjMjAwMB0GA1UdDgQWBBRf/2Ri1RLLAtt3F+zwA0E0pV6lWjAPBgNVHRMBAf8EBTADAQH/MA0GCSqGSIb3DQEBCwUAA4GB
+    \\AHYzfw8DfTosNt/3jkP1/Q6JQcio+9zbln+0Aegp/+9akiPU0jgl0biVe7MHnAW7isCArepH5JcLNUGV1gkEomRJ+3X5TAXw
+    \\Z1gOYBhYEYL3G0BNzYUJqXl45bhTsUNaPe2XMbdg79fexAbLg8zaqebt2k54P0KWJhlCNcGJGqBg
+;
+
+fn writeHandshake(w: *std.Io.Writer, kind: std.crypto.tls.HandshakeType, body: []const u8) !void {
+    const tls = std.crypto.tls;
+    try w.writeAll(&[_]u8{@backingInt(tls.ContentType.handshake)} ++ &tls.int(u16, @backingInt(tls.ProtocolVersion.tls_1_2)));
+    try w.writeInt(u16, @intCast(body.len + 4), .big);
+    try w.writeByte(@backingInt(kind));
+    try w.writeInt(u24, @intCast(body.len), .big);
+    try w.writeAll(body);
+}
+
+fn oversizedSignatureServer(listener: *std.Io.net.Server, io: std.Io) !void {
+    const tls = std.crypto.tls;
+    const stream = try listener.accept(io);
+    defer stream.close(io);
+    var wbuf: [1024]u8 = undefined;
+    var writer = stream.writer(io, &wbuf);
+    const out = &writer.interface;
+
+    const random: [32]u8 = @splat(0x11);
+    const no_session: [1]u8 = .{0};
+    const cipher = tls.int(u16, @backingInt(tls.CipherSuite.ECDHE_RSA_WITH_AES_128_GCM_SHA256));
+    const no_compression: [1]u8 = .{0};
+    const no_extensions = tls.int(u16, 0);
+    try writeHandshake(out, .server_hello, &(tls.int(u16, @backingInt(tls.ProtocolVersion.tls_1_2)) ++ random ++ no_session ++ cipher ++ no_compression ++ no_extensions));
+
+    var body: [9000]u8 = undefined;
+    const decoder = std.base64.standard.decoderWithIgnore("\n");
+    const cert_len = try decoder.decode(body[6..], rsa_1024_certificate);
+    std.mem.writeInt(u24, body[0..3], @intCast(cert_len + 3), .big);
+    std.mem.writeInt(u24, body[3..6], @intCast(cert_len), .big);
+    try writeHandshake(out, .certificate, body[0 .. 6 + cert_len]);
+
+    const named_curve: [1]u8 = .{3};
+    const key: [32]u8 = @splat(0x09);
+    const signature: [8000]u8 = @splat(0x41);
+    try writeHandshake(out, .server_key_exchange, &(named_curve ++ tls.int(u16, @backingInt(tls.NamedGroup.x25519)) ++ [1]u8{key.len} ++ key ++
+        tls.int(u16, @backingInt(tls.SignatureScheme.rsa_pkcs1_sha256)) ++ tls.int(u16, signature.len) ++ signature));
+    try out.flush();
+    var rbuf: [4096]u8 = undefined;
+    var reader = stream.reader(io, &rbuf);
+    _ = try reader.interface.discardRemaining();
+}
+
+test "a TLS server cannot send a signature longer than its RSA key" {
+    var listener = try (try std.Io.net.IpAddress.parseIp4("127.0.0.1", 0)).listen(t.io, .{});
+    defer listener.deinit(t.io);
+    var task = try t.io.concurrent(oversizedSignatureServer, .{ &listener, t.io });
+    defer task.cancel(t.io) catch {};
+    const transport = try db.Transport.connect(t.allocator, t.io, "127.0.0.1", listener.socket.address.getPort(), 0, true);
+    defer transport.close(t.allocator, t.io);
+    try t.expectError(error.InvalidSignature, transport.upgradeTls(t.allocator, t.io, "127.0.0.1", .require));
+}

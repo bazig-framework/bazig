@@ -1,6 +1,6 @@
 # Couche de données multi-base, schémas, requêtes et ORM
 
-<!-- source-sha256: 3ec15f40856ba8d7f28937a6913f68f843ec3c396c1da88ad92fdc539e6d2e88 -->
+<!-- source-sha256: 33d4b1cbdcb2696d5d515c54134c5cbcbc15514bfec2fe0ecc502ec2e6b13996 -->
 
 Bazig fournit des pilotes PostgreSQL et MySQL/MariaDB en Zig pur en plus de SQLite. Le module `bazig_db` les relie sans dépendre d’un pilote. Chaque couche s’utilise directement, qu’il s’agisse du SQL paramétré, des constructeurs de requêtes libres ou vérifiées à la compilation, du constructeur de schémas typé, de l’ORM Data Mapper, du chargement explicite des relations par lots, du diagnostic des requêtes N+1, de l’isolation des tests ou des fabriques déterministes.
 
@@ -35,7 +35,7 @@ defer pool.release(raw);
 const conn: db.Conn = raw.db();
 ```
 
-- **TLS (`sslmode`)**. Choisissez `.disable`, `.require` (chiffrement sans vérification du certificat) ou `.verify_full` (vérification avec les autorités de certification du système via `std.crypto.tls.Client`). Utilisez `sslmode=verify-full` pour tout serveur distant.
+- **TLS (`sslmode`)**. Choisissez `.disable`, `.require` (chiffrement sans vérification du certificat) ou `.verify_full` (vérification avec les autorités de certification du système). Utilisez `sslmode=verify-full` pour tout serveur distant. Les pilotes ne peuvent pas présenter de certificat client : un serveur qui en exige un les refuse.
 - **Protection des mots de passe.** PostgreSQL peut demander le mot de passe en clair. Avec MySQL 8/9, l’authentification complète `caching_sha2_password` l’envoie sous TLS ou le chiffre avec une clé publique RSA fournie par le serveur (RFC 8017 OAEP-SHA1). Ces modes exigent un serveur vérifié pour protéger le mot de passe d’une interception. Les pilotes autorisent donc cet envoi uniquement si `sslmode` vaut `verify_full`, si l’hôte est `localhost` ou une adresse de bouclage, ou si l’URL fixe `allow_insecure_auth=true` (`Config.allow_insecure_auth`). Dans les autres cas, `connect` renvoie `error.InsecureAuth` avant tout envoi de secret. Le contrôle porte sur l’hôte configuré. Un nom qui se résout en adresse de bouclage compte donc comme distant. PostgreSQL SCRAM-SHA-256 ne transmet jamais le mot de passe et fonctionne avec tous les modes `sslmode`.
 - **Pool.** Si toutes les connexions sont occupées, `acquire()` attend jusqu’à `acquire_timeout_ms`. L’attente peut être annulée via `std.Io`. Avec `0`, la méthode renvoie aussitôt `error.PoolExhausted`. `release()` annule toute transaction non validée et ferme les connexions inutilisables avant de rendre la place au pool. Avec SQLite, si vous ne pouvez pas rétablir un réglage de la connexion, appelez `pool.discard(raw)` à la place de `pool.release(raw)` pour fermer la connexion et libérer sa place. Définissez `Options.name` et `Options.metrics` (ou `sqlite.Pool.Options.name` et `.metrics`) pour mesurer le pool et la durée des appels à `Conn.query` et `Conn.exec`. Voir [les métriques](../metrics.md#wire-pools-workers-and-queue-depth).
 - **SQL direct.** Utilisez les marqueurs natifs (`$1`, `$2` sous PostgreSQL, `?` sous SQLite et MySQL). `conn.begin()` renvoie une `Transaction` (`defer tx.deinit()` annule la transaction en cas d’erreur). `conn.savepoint("name")` renvoie un `Savepoint` imbriqué.

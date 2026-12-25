@@ -2,6 +2,7 @@
 const std = @import("std");
 const storage = @import("root.zig");
 const Clock = @import("bazig_services").Clock;
+const HttpClient = @import("bazig_services").HttpClient;
 const S3 = @This();
 const Io = std.Io;
 const Bytes = []const u8;
@@ -9,7 +10,7 @@ const Allocator = std.mem.Allocator;
 const fmt = std.fmt.allocPrint;
 const Method = std.http.Method;
 
-client: *std.http.Client,
+client: *HttpClient,
 clock: Clock,
 cfg: Config,
 
@@ -57,7 +58,7 @@ fn dnsName(name: Bytes) bool {
     return true;
 }
 
-pub fn init(client: *std.http.Client, clock: Clock, cfg: Config) !S3 {
+pub fn init(client: *HttpClient, clock: Clock, cfg: Config) !S3 {
     try cfg.validate();
     return .{ .client = client, .clock = clock, .cfg = cfg };
 }
@@ -279,12 +280,12 @@ fn send(self: S3, a: Allocator, r: Request) anyerror!Reply {
     }
 }
 
-fn exchange(req: *std.http.Client.Request, r: Request) !std.http.Client.Response {
+fn exchange(req: *HttpClient.Request, r: Request) !HttpClient.Response {
     if (r.method.requestHasBody()) try req.sendBodyComplete(r.body) else try req.sendBodiless();
     return req.receiveHead(&.{});
 }
 
-fn disconnected(conn: *const std.http.Client.Connection, err: anyerror) bool {
+fn disconnected(conn: *const HttpClient.Connection, err: anyerror) bool {
     return switch (err) {
         error.HttpConnectionClosing, error.HttpRequestTruncated => true,
         // The client reports a canceled read or write the same way.
@@ -298,7 +299,7 @@ fn canceled(err: anytype) bool {
 }
 
 /// A server that closed one idle connection has probably closed the others too.
-fn closeIdle(self: S3, conn: *std.http.Client.Connection) !void {
+fn closeIdle(self: S3, conn: *HttpClient.Connection) !void {
     const pool = &self.client.connection_pool;
     while (try pool.findConnection(self.client.io, .{ .host = conn.host(), .port = conn.port, .protocol = conn.protocol })) |idle| {
         idle.closing = true;

@@ -357,7 +357,7 @@ fn loadLiveConfig(gpa: std.mem.Allocator) !?mysql.Config {
     };
 }
 
-test "live MySQL: TLS + caching_sha2_password, binary statements, lastInsertRowId, savepoints and pool" {
+test "live MySQL: binary statements, lastInsertRowId, savepoints and pool" {
     var cfg = try loadLiveConfig(t.allocator) orelse return error.SkipZigTest;
     defer cfg.deinit(t.allocator);
 
@@ -541,6 +541,18 @@ fn openSwept(faults: *@import("bazig").testing.Faults) !mysql.Pool {
     var cfg = try loadLiveConfig(t.allocator) orelse return error.SkipZigTest;
     defer cfg.deinit(t.allocator);
     return mysql.Pool.init(t.allocator, t.io, cfg, .{ .size = 1, .faults = faults });
+}
+
+test "live MySQL: sslmode=require encrypts the connection" {
+    var cfg = try loadLiveConfig(t.allocator) orelse return error.SkipZigTest;
+    defer cfg.deinit(t.allocator);
+    cfg.sslmode = .require;
+    var conn = try mysql.Connection.connect(t.allocator, t.io, cfg);
+    defer conn.close();
+    var rows = try conn.db().query("SHOW STATUS LIKE 'Ssl_cipher'", &.{});
+    defer rows.deinit();
+    try t.expect(try rows.next());
+    try t.expect((try rows.text(1)).len > 0);
 }
 
 test "live MySQL: a sweep injects faults through the pool" {

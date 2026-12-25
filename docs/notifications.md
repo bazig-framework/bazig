@@ -94,7 +94,7 @@ Responses are handled like this:
 - Other statuses, including redirects, fail with `PermanentFailure`.
 - `timeout_ms` bounds the whole request.
 
-Endpoints must use https and cannot carry credentials. Loopback, private, link-local, multicast and `localhost` hosts are refused unless `allow_private` is set for trusted internal targets. Each delivery resolves the host once, refuses it if any address is private and connects to that checked address, with TLS verified against the host name, so DNS cannot switch the target between the check and the connection. Hosts the resolver may read as numbers, such as `2130706433` or `127.1`, are refused. The client pool can reuse a kept-alive connection that other code opened to the same name, so give webhooks their own `std.http.Client` when users supply endpoints.
+Endpoints must use https and cannot carry credentials. Loopback, private, link-local, multicast and `localhost` hosts are refused unless `allow_private` is set for trusted internal targets. Each delivery resolves the host once, refuses it if any address is private and connects to that checked address, with TLS verified against the host name, so DNS cannot switch the target between the check and the connection. Hosts the resolver may read as numbers, such as `2130706433` or `127.1`, are refused. The client pool can reuse a kept-alive connection that other code opened to the same name, so give webhooks their own `services.HttpClient` when users supply endpoints.
 
 ### Fail every delivery
 

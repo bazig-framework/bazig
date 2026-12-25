@@ -142,7 +142,7 @@ fn combinedStamp(io: Io, cert_file: []const u8, key_file: []const u8) ?u128 {
 
 fn monoSec() i64 {
     var ts: linux.timespec = undefined;
-    _ = linux.clock_gettime(.MONOTONIC, &ts);
+    _ = std.posix.system.clock_gettime(.MONOTONIC, &ts);
     return ts.sec;
 }
 

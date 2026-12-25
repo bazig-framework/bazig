@@ -183,16 +183,17 @@ pub const Entry = struct {
     }
 };
 
+// `linux.clock_gettime` cannot find the vDSO once libc is linked and enters the kernel every time.
 pub fn nowNs() i64 {
     var ts: linux.timespec = undefined;
-    _ = linux.clock_gettime(.MONOTONIC, &ts);
+    _ = std.posix.system.clock_gettime(.MONOTONIC, &ts);
     return @as(i64, ts.sec) * std.time.ns_per_s + @as(i64, ts.nsec);
 }
 
 /// The same clock, a few milliseconds behind but several times cheaper to read.
 pub fn coarseNs() i64 {
     var ts: linux.timespec = undefined;
-    _ = linux.clock_gettime(.MONOTONIC_COARSE, &ts);
+    _ = std.posix.system.clock_gettime(.MONOTONIC_COARSE, &ts);
     return @as(i64, ts.sec) * std.time.ns_per_s + @as(i64, ts.nsec);
 }
 

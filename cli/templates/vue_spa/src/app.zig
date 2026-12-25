@@ -201,12 +201,23 @@ pub fn register(app: *bazig.Application, state: *State) !void {
     if (state.spa) |*spa| {
         spa.initMount();
         try spa.mount.register(app, serveAsset);
-        for ([_][]const u8{ "/", "/tasks", "/settings" }) |route_path| {
-            try app.get(route_path, serveSpaShell);
-        }
+        try app.get("/", serveSpaShell);
     } else {
         try app.get("/", devHint);
     }
+    try app.onError(unanswered);
+}
+
+/// Vue Router owns the page paths, so a new page needs no route here. Other requests get the problem
+/// details that the generated client expects.
+fn unanswered(ctx: *bazig.Context) !void {
+    const state = try ctx.service(State);
+    const page = std.mem.find(u8, ctx.header("accept") orelse "", "text/html") != null;
+    if (ctx.status == .not_found and page and state.spa != null) {
+        ctx.status = .ok;
+        return serveSpaShell(ctx);
+    }
+    try bazig.contract.problem(ctx, ctx.status, .{});
 }
 
 fn describeProblem(ctx: *bazig.Context, issue: bazig.contract.FieldError) !?[]const u8 {

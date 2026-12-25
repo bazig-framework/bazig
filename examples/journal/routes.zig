@@ -8,6 +8,7 @@ const Categories = @import("controllers/admin_categories.zig");
 const Media = @import("controllers/media.zig");
 const Health = @import("controllers/health.zig");
 const media = @import("models/media.zig");
+const layout = @import("layout.zig");
 
 fn serveStylesheet(ctx: *bazig.Context) !void {
     const app = try ctx.service(App);
@@ -23,6 +24,7 @@ fn serveEditorAsset(ctx: *bazig.Context) !void {
 
 pub fn register(app: *bazig.Application, state: *App, media_path: []const u8) !void {
     try state.assets.register(app, serveStylesheet, serveEditorAsset);
+    try app.onError(layout.unanswered);
 
     try app.named(.GET, "/", "home", Public.home);
     try app.named(.GET, "/articles/:slug", "articles.show", Public.article);

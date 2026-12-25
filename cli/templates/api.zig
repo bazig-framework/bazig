@@ -8,6 +8,11 @@ pub fn register(app: *bazig.Application) !void {
         const spec = entry[0].definition;
         try app.named(spec.method, spec.path, entry[1], bazig.contract.endpoint(entry[0], entry[2]));
     }
+    try app.onError(problem);
+}
+
+fn problem(ctx: *bazig.Context) !void {
+    try bazig.contract.problem(ctx, ctx.status, .{});
 }
 
 test "preview validates the title before returning it" {
@@ -23,4 +28,8 @@ test "preview validates the title before returning it" {
     defer valid.deinit();
     try valid.expectStatus(.ok);
     try valid.expectBody("{\"title\":\"First post\"}");
+    var unknown = try client.get("/api/none");
+    defer unknown.deinit();
+    try unknown.expectStatus(.not_found);
+    try std.testing.expectEqualStrings("application/problem+json", unknown.header("content-type").?);
 }

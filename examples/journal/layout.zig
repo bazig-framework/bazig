@@ -50,6 +50,11 @@ pub fn notFound(ctx: *bazig.Context) !void {
     try render(ctx, @import("journal_not_found"), t, t.text("journal.not_found.title"), .public, false, .{ .t = t });
 }
 
+/// Bazig sends its plain text when an error hook replies nothing.
+pub fn unanswered(ctx: *bazig.Context) !void {
+    if (ctx.status == .not_found) try notFound(ctx);
+}
+
 /// YYYY-MM-DD in UTC, allocated in `allocator` (normally request storage).
 pub fn dateAlloc(allocator: std.mem.Allocator, seconds: ?i64) !?[]const u8 {
     const at = seconds orelse return null;

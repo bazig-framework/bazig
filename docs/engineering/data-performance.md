@@ -1,6 +1,6 @@
 # Data Mapper and Batched Relation Performance
 
-Measured with [benchmarks/data.zig](../../benchmarks/data.zig) (`zig build bench-data -Doptimize=fast`), following the [benchmark protocol](benchmarking.md). These results are a baseline on a development machine, not a release threshold.
+Measured for 0.1.0 with [benchmarks/data.zig](../../benchmarks/data.zig) (`zig build bench-data -Doptimize=fast`), following the [benchmark protocol](benchmarking.md). These results are a baseline on a development machine, not a release threshold.
 
 ## Workload
 
@@ -22,7 +22,7 @@ Zig 0.17.1 ReleaseFast on an AMD Ryzen 9 9900X, bare-metal Arch Linux (`7.3.9-ar
 
 ## Results on Windows and WSL2
 
-The same machine, local loopback to PostgreSQL 19 and MySQL Server 9.6, bundled SQLite 3.55.0 (`:memory:`). These runs predate the prepared-statement cache in `bazig_mysql`, so the MySQL row does not reflect it.
+The same machine, local loopback to PostgreSQL 19 and MySQL Server 9.6, bundled SQLite 3.55.0 (`:memory:`). These runs predate query buffer reuse in the PostgreSQL and MySQL drivers and the prepared-statement cache in `bazig_mysql`, so those rows do not reflect them.
 
 | Engine | Iterations | Raw SQL `JOIN` | Data Mapper + batched `db.load` | Naive N+1 (21 queries) | Batched speedup vs. N+1 |
 | --- | ---: | ---: | ---: | ---: | ---: |

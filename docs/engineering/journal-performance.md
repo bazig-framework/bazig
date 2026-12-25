@@ -1,4 +1,4 @@
-# Journal performance on native Linux
+# Journal performance on Linux
 
 Measured for 0.1.0 with [benchmarks/journal.py](../../benchmarks/journal.py) and [benchmarks/loopback.py](../../benchmarks/loopback.py), following the [benchmark protocol](benchmarking.md). These results are a baseline on a development machine, not a release threshold.
 

@@ -61,7 +61,9 @@ Depth 1 waits for each reply before sending the next request. Depth 16 sends 16 
 
 ### HTTP results
 
-One AMD Ryzen 9 9900X (12 cores, 24 threads) ran every test, with Zig 0.17.1 and `-Doptimize=fast`. Last measured in December 2026.
+One AMD Ryzen 9 9900X (12 cores, 24 threads) ran every test, with Zig 0.17.1 and `-Doptimize=fast`. The figures were measured for 0.1.0 in December 2026, before the HTTP changes listed as unreleased in the [changelog](../../CHANGELOG.md).
+
+The Linux runs used a later build than the WSL2 and Windows runs, with indexed routing among other changes. Differences between hosts therefore do not come from the system alone.
 
 | Host | System |
 | --- | --- |
@@ -85,7 +87,7 @@ One AMD Ryzen 9 9900X (12 cores, 24 threads) ran every test, with Zig 0.17.1 and
 | 16 | `/` | 5,448,876 | 10.8 | 13.2 | 20.2 |
 | 16 | `/hello/Ada` | 4,772,279 | 12.0 | 15.3 | 16.2 |
 
-On WSL2 and Windows, where a range covers repeated runs:
+On WSL2 and Windows, with the earlier build:
 
 | Depth | Route | WSL2 requests/s | WSL2 p99 µs | Windows requests/s | Windows p99 µs |
 | ---: | --- | ---: | ---: | ---: | ---: |
@@ -94,11 +96,11 @@ On WSL2 and Windows, where a range covers repeated runs:
 | 16 | `/` | 664,146 | 148.2 | 1,843,400–1,880,835 | 55.5–63.6 |
 | 16 | `/hello/Ada` | 643,403 | 145.8 | 1,694,063–1,844,038 | 62.3–69.2 |
 
-These short runs share one machine between server and client, so they do not establish production capacity.
+These short runs share one machine between server and client, and background load was not controlled, so they do not establish production capacity.
 
 ### HttpArena profiles
 
-`benchmarks/arena.zig` ran each profile for 8 s without errors. The server used physical cores 0–11 with `BAZIG_WORKERS=12` and `BAZIG_EPOLL_CONNECTIONS=131072`. The load clients used their SMT siblings, 12–23. `VmHWM` is the peak RSS from `/proc/$PID/status`. The last column is the same profile on WSL2.
+On the Linux host, `benchmarks/arena.zig` ran each profile for 8 s without errors, loaded by `gcannon` v0.17.0 unless noted below. The server used physical cores 0–11 with `BAZIG_WORKERS=12` and `BAZIG_EPOLL_CONNECTIONS=131072`. The load clients used their SMT siblings, 12–23. `VmHWM` is the peak RSS from `/proc/$PID/status`. The last column is the WSL2 result for that profile, from the earlier build.
 
 | Profile | Workload | Throughput | p50 | p99 | `VmHWM` | WSL2 Throughput |
 | --- | --- | ---: | ---: | ---: | ---: | ---: |
@@ -194,11 +196,11 @@ APP_HOST=0.0.0.0 APP_PORT=8080 TLS_PORT=8081 \
 
 [benchmarks/gate.py](../../benchmarks/gate.py) runs the loopback workload above (2,500 requests per client per endpoint) and holds 256 Server-Sent Event streams open on `bazig-bench-sse`, three times each, and reports medians. `--record` writes [baseline.json](../../benchmarks/baseline.json). Without it, the script exits non-zero when p99 latency or memory is more than 10% above the baseline. Run it locally before each release on Linux or WSL2 with `zig build -Doptimize=fast`. There is no CI gate and no cross-framework comparison.
 
-Baseline: WSL2 (kernel 6.18.33.2) on an AMD Ryzen 9 9900X, 24 logical CPUs, Python 3.14.4, Zig 0.17.1 fast mode. p99 is 1,635 µs for `/` and 1,660 µs for `/hello/Ada`. The API's peak RSS is 3.4 MiB. A server holding 256 streams uses 6.9 MiB RSS, 3.7 MiB at idle, about 14 KiB per stream. Two reruns stayed within 3% on latency and 4% on memory. WSL2 and Python client scheduling dominate p99, so regenerate the baseline on another host. Bare-metal Linux with glibc 2.44 uses more memory and fails the memory check against this one.
+Baseline: WSL2 (kernel 6.18.33.2) on an AMD Ryzen 9 9900X, 24 logical CPUs, Python 3.14.4, Zig 0.17.1 fast mode. p99 is 1,635 µs for `/` and 1,660 µs for `/hello/Ada`. The API's peak RSS is 3.4 MiB. A server holding 256 streams uses 6.9 MiB RSS, 3.7 MiB at idle, about 14 KiB per stream. Two reruns stayed within 3% on latency and 4% on memory. WSL2 and Python client scheduling dominate p99, so regenerate the baseline on another host. Bare-metal Linux with glibc 2.44 uses more memory and fails the memory check against this one, although its latency passes.
 
 ## Journal workload
 
-Build with `zig build -Doptimize=ReleaseSafe`, then run `python benchmarks/journal.py --count 500`. The script migrates a temporary database with the installed `bazig-journal`, inserts 1,000 published articles with Python's sqlite3 module, and times the home, article, category and two search pages with four persistent clients. It checks every reply for a complete page. The [native Linux report](journal-performance.md) records the first results and the Nagle stall they exposed.
+Build with `zig build -Doptimize=ReleaseSafe`, then run `python benchmarks/journal.py --count 500`. The script migrates a temporary database with the installed `bazig-journal`, inserts 1,000 published articles with Python's sqlite3 module, and times the home, article, category and two search pages with four persistent clients. It checks every reply for a complete page. The [Linux report](journal-performance.md) records the first results and the Nagle stall they exposed.
 
 ## Data Mapper and batched relation workload
 

@@ -246,10 +246,12 @@ test "pages use native views, localized text and a fingerprinted stylesheet" {
     try t.expect(contains(login.body, "<h1>Connexion éditeur</h1>"));
     try t.expect(contains(login.body, "Mot de passe"));
 
-    var missing = try fixture.getWith("/articles/no-such-article", &french);
-    defer missing.deinit();
-    try missing.expectStatus(.not_found);
-    try t.expect(contains(missing.body, "<h1>Introuvable</h1>"));
+    for ([_][]const u8{ "/articles/no-such-article", "/no/such/page" }) |path| {
+        var missing = try fixture.getWith(path, &french);
+        defer missing.deinit();
+        try missing.expectStatus(.not_found);
+        try t.expect(contains(missing.body, "<h1>Introuvable</h1>"));
+    }
 }
 
 test "large article bodies stream completely through native views" {

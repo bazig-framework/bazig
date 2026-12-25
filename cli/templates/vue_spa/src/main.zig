@@ -130,10 +130,16 @@ test "production SPA assets serve index.html and manifest chunks" {
     app.finalize();
 
     const client = bazig.testing.Client.init(&app, t.allocator, t.io);
-    var shell = try client.get("/tasks");
-    defer shell.deinit();
-    try shell.expectStatus(.ok);
-    try t.expect(std.mem.indexOf(u8, shell.body, "/build/assets/app-1234.js") != null);
+    for ([_][]const u8{ "/", "/tasks", "/a/page/only/vue/knows" }) |path| {
+        var shell = try client.request(.GET, path, "", &.{.{ .name = "Accept", .value = "text/html,*/*;q=0.8" }});
+        defer shell.deinit();
+        try shell.expectStatus(.ok);
+        try t.expect(std.mem.indexOf(u8, shell.body, "/build/assets/app-1234.js") != null);
+    }
+    var unknown = try client.get("/api/none");
+    defer unknown.deinit();
+    try unknown.expectStatus(.not_found);
+    try t.expectEqualStrings("application/problem+json", unknown.header("content-type").?);
 
     var asset = try client.get("/build/assets/app-1234.js");
     defer asset.deinit();

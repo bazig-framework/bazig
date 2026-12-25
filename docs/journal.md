@@ -38,7 +38,7 @@ printf '%s\n' 'a-long-editor-passphrase' | zig-out/bin/bazig-journal user:create
 
 ## Public site and editor routes
 
-Run `zig build journal -- routes` to print the compiled route table from [routes.zig](../examples/journal/routes.zig).
+Run `zig build journal -- routes` to print the compiled route table from [routes.zig](../examples/journal/routes.zig). Any other path shows the localized "not found" page through [`app.onError`](http.md#headers-errors-and-other-origins).
 
 | Route | Name | Access | Behavior |
 | --- | --- | --- | --- |

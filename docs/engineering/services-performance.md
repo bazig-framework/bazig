@@ -2,7 +2,7 @@
 
 `zig build bench-services -Doptimize=fast` runs [benchmarks/services.zig](../../benchmarks/services.zig) in process on SQLite and the local filesystem. Each line compares a service operation with a hand-written baseline doing the same work without the service's guarantees. Read the ratios, not the absolute times.
 
-Measured with Zig 0.17.1 ReleaseFast. Native Linux (2026-12-21) ran on bare-metal Arch Linux (`7.3.9-arch1-1`) after adding single-allocation/in-place memory cache entries, single-lock cache batches, and 1 s throttled worker heartbeats. Earlier baselines (2026-12-16) ran on Windows 11 (NTFS) and WSL2 Ubuntu 26.04 (ext4). Times are per operation.
+Measured with Zig 0.17.1 ReleaseFast on bare-metal Arch Linux (`7.3.9-arch1-1`), Windows 11 (NTFS) and WSL2 Ubuntu 26.04 (ext4). The Windows and WSL2 runs predate the current cache entries and worker heartbeat throttling. Times are per operation.
 
 | Operation | Baseline | Native Linux | Windows | WSL2 |
 | --- | --- | --- | --- | --- |

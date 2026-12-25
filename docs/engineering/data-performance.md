@@ -1,6 +1,6 @@
 # Data Mapper and Batched Relation Performance
 
-Measured on 2026-12-15 with [benchmarks/data.zig](../../benchmarks/data.zig) (`zig build bench-data -Doptimize=fast`), following the [benchmark protocol](benchmarking.md). These results are a baseline on a development machine, not a release threshold.
+Measured for 0.1.0 with [benchmarks/data.zig](../../benchmarks/data.zig) (`zig build bench-data -Doptimize=fast`), following the [benchmark protocol](benchmarking.md). These results are a baseline on a development machine, not a release threshold.
 
 ## Workload
 
@@ -10,9 +10,9 @@ Each engine starts with 20 authors and 100 posts. Each iteration fetches the fir
 2. **Data Mapper + batched `db.load`** — 2 queries (`db.from(Post).all` + `db.load(..., .author)`), hydrating into a fixed 256 KiB request-style arena.
 3. **Naive N+1 loop** — 21 queries (`db.from(Post).all` + 20 `db.find(Author, ...)` calls).
 
-## Results (Native Linux x86-64, Bazig 0.1.0, Zig 0.17.1, ReleaseFast · 2026-12-21)
+## Results on Linux
 
-Host: AMD Ryzen 9 9900X on bare-metal Arch Linux (`7.3.9-arch1-1`), local loopback to PostgreSQL 18.7 and MariaDB 13.1.2, bundled SQLite 3.55.0 (`:memory:`). Medians of 3 runs after adding per-connection query scratch/column-name buffer reuse (`bazig_postgres`, `bazig_mysql`) and a 32-slot LRU prepared-statement cache (`bazig_mysql`).
+Zig 0.17.1 ReleaseFast on an AMD Ryzen 9 9900X, bare-metal Arch Linux (`7.3.9-arch1-1`), local loopback to PostgreSQL 18.7 and MariaDB 13.1.2, bundled SQLite 3.55.0 (`:memory:`). Medians of 3 runs.
 
 | Engine | Iterations | Raw SQL `JOIN` | Data Mapper + batched `db.load` | Naive N+1 (21 queries) | Batched speedup vs. N+1 |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -20,9 +20,9 @@ Host: AMD Ryzen 9 9900X on bare-metal Arch Linux (`7.3.9-arch1-1`), local loopba
 | PostgreSQL 18.7 (loopback) | 50 | 33 µs | 34 µs | 224 µs | **6.6× faster** |
 | MariaDB 13.1.2 (loopback) | 50 | 16 µs | 22 µs | 142 µs | **6.5× faster** |
 
-## Earlier baseline (Windows 11 / WSL2 x86-64, Bazig 0.1.0 · 2026-12-15)
+## Results on Windows and WSL2
 
-Host: AMD Ryzen 9 9900X, local loopback to PostgreSQL 19 and MySQL Server 9.6, bundled SQLite 3.55.0 (`:memory:`), before per-connection statement caching in `bazig_mysql`.
+The same machine, local loopback to PostgreSQL 19 and MySQL Server 9.6, bundled SQLite 3.55.0 (`:memory:`). These runs predate query buffer reuse in the PostgreSQL and MySQL drivers and the prepared-statement cache in `bazig_mysql`, so those rows do not reflect them.
 
 | Engine | Iterations | Raw SQL `JOIN` | Data Mapper + batched `db.load` | Naive N+1 (21 queries) | Batched speedup vs. N+1 |
 | --- | ---: | ---: | ---: | ---: | ---: |

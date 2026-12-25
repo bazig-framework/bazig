@@ -8,6 +8,7 @@ pub const migrations = [_]db.Migration{
     .{ .id = "0002_categories", .up = @embedFile("migrations/0002_categories.up.sql"), .down = @embedFile("migrations/0002_categories.down.sql") },
     .{ .id = "0003_articles", .up = @embedFile("migrations/0003_articles.up.sql"), .down = @embedFile("migrations/0003_articles.down.sql") },
     .{ .id = "0004_media", .up = @embedFile("migrations/0004_media.up.sql"), .down = @embedFile("migrations/0004_media.down.sql") },
+    .{ .id = "0005_category_feed", .up = @embedFile("migrations/0005_category_feed.up.sql"), .down = @embedFile("migrations/0005_category_feed.down.sql") },
 };
 
 pub const seeders = [_]db.Seeder{

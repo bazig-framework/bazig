@@ -88,7 +88,7 @@ Journal shares `bazig_sqlite.commands` with the web template and reads `.env` pl
 
 | Command | Action |
 | --- | --- |
-| `migrate`, `migrate:status`, `migrate:rollback`, `migrate:reset`, `migrate:fresh [--seed]` | Manage the four embedded migrations in [database.zig](../examples/journal/database.zig) |
+| `migrate`, `migrate:status`, `migrate:rollback`, `migrate:reset`, `migrate:fresh [--seed]` | Manage the five embedded migrations in [database.zig](../examples/journal/database.zig) |
 | `db:seed` | Insert the development editor and three sample articles |
 | `db:backup PATH` | Write a consistent database copy with `VACUUM INTO` (target must not exist) |
 | `user:create NAME` | Create an editor account, reading the password from standard input |

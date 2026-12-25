@@ -95,6 +95,9 @@ pub const Summary = struct {
 
 const summary_columns = "a.id, a.slug, a.title, a.summary, a.status, a.published_at, c.name, c.slug";
 const summary_from = " FROM articles a LEFT JOIN categories c ON c.id = a.category_id";
+/// One row more than a page shows, to know whether another page follows. SQLite plans a query
+/// again each time its LIMIT is bound, so this one is written out.
+const limit = std.fmt.comptimePrint(" LIMIT {d} OFFSET ?", .{page_size + 1});
 
 /// Values are borrowed until the next call to `next`.
 pub const Listing = struct {
@@ -131,15 +134,15 @@ fn offset(page: u32) db.Value {
 }
 
 pub fn published(conn: db.Connection, page: u32) !Listing {
-    return .{ .rows = try conn.query("SELECT " ++ summary_columns ++ summary_from ++ " WHERE a.status = 'published' ORDER BY a.published_at DESC, a.id DESC LIMIT ? OFFSET ?", &.{ .{ .int = page_size + 1 }, offset(page) }) };
+    return .{ .rows = try conn.query("SELECT " ++ summary_columns ++ summary_from ++ " WHERE a.status = 'published' ORDER BY a.published_at DESC, a.id DESC" ++ limit, &.{offset(page)}) };
 }
 
 pub fn inCategory(conn: db.Connection, category_id: i64, page: u32) !Listing {
-    return .{ .rows = try conn.query("SELECT " ++ summary_columns ++ summary_from ++ " WHERE a.status = 'published' AND a.category_id = ? ORDER BY a.published_at DESC, a.id DESC LIMIT ? OFFSET ?", &.{ .{ .int = category_id }, .{ .int = page_size + 1 }, offset(page) }) };
+    return .{ .rows = try conn.query("SELECT " ++ summary_columns ++ summary_from ++ " WHERE a.status = 'published' AND a.category_id = ? ORDER BY a.published_at DESC, a.id DESC" ++ limit, &.{ .{ .int = category_id }, offset(page) }) };
 }
 
 pub fn all(conn: db.Connection, page: u32) !Listing {
-    return .{ .rows = try conn.query("SELECT " ++ summary_columns ++ summary_from ++ " ORDER BY a.updated_at DESC, a.id DESC LIMIT ? OFFSET ?", &.{ .{ .int = page_size + 1 }, offset(page) }) };
+    return .{ .rows = try conn.query("SELECT " ++ summary_columns ++ summary_from ++ " ORDER BY a.updated_at DESC, a.id DESC" ++ limit, &.{offset(page)}) };
 }
 
 pub const Article = struct {
@@ -250,7 +253,7 @@ pub fn search(conn: db.Connection, expression: []const u8, page: u32) !Results {
     return .{ .rows = try conn.query(
         \\SELECT a.slug, a.title, snippet(articles_search, -1, X'01', X'02', '…', 16), a.published_at
         \\FROM articles_search JOIN articles a ON a.id = articles_search.rowid
-        \\WHERE articles_search MATCH ? AND a.status = 'published'
-        \\ORDER BY bm25(articles_search, 10.0, 4.0, 1.0) LIMIT ? OFFSET ?
-    , &.{ .{ .text = expression }, .{ .int = page_size + 1 }, offset(page) }) };
+        \\WHERE articles_search MATCH ? AND rank MATCH 'bm25(10.0, 4.0, 1.0)' AND a.status = 'published'
+        \\ORDER BY rank
+    ++ limit, &.{ .{ .text = expression }, offset(page) }) };
 }

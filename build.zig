@@ -1472,12 +1472,14 @@ fn linkSqlite(b: *std.Build, module: *std.Build.Module, target: std.Build.Resolv
     switch (source) {
         .bundled => if (b.lazyDependency("sqlite", .{})) |dep| {
             module.link_libc = true;
+            // Safe builds would otherwise pay for a check on most of SQLite's own arithmetic.
             module.addCSourceFile(.{ .file = dep.path("sqlite3.c"), .flags = &.{
                 "-DSQLITE_THREADSAFE=1",
                 "-DSQLITE_DQS=0",
                 "-DSQLITE_OMIT_LOAD_EXTENSION",
                 "-DSQLITE_ENABLE_FTS5",
                 "-DSQLITE_DEFAULT_MEMSTATUS=0",
+                "-fno-sanitize=undefined",
             } });
         },
         .system => if (target.result.os.tag == .windows) {

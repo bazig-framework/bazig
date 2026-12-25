@@ -144,8 +144,7 @@ pub fn run(init: std.process.Init, flags: []const []const u8) !void {
 
     const opt = optimize orelse if (release) "ReleaseSafe" else "Debug";
     if (release) {
-        const has_pkg = if (cwd.access(io, "package.json", .{})) |_| true else |_| false;
-        if (has_pkg) {
+        if (try dev.usesVite(init.arena.allocator(), io)) {
             var env = try bazig.Config.loadEnv(init);
             defer env.deinit();
             try buildFrontend(init.gpa, io, &env);

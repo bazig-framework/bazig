@@ -510,6 +510,8 @@ pub fn main(init: std.process.Init) !void {
             self.assertEqual(proc.returncode, 0)
             self.assertTrue(port_closed(port))
 
+        # Another tool's package.json does not make this a Vite project.
+        (app / "package.json").write_text('{"private":true,"devDependencies":{"playwright":"1.66.1"}}\n', encoding="utf-8")
         res = subprocess.run(
             [CLI, "build", "--release", "--prefix=zig-out/release"],
             cwd=app, env=env, capture_output=True, text=True, timeout=180,

@@ -61,7 +61,7 @@ Filesystem reads open each directory without following symlinks and accept only 
 
 ## Vite integration
 
-For applications with a Vite frontend (`package.json`), `bazig_assets` parses Vite's production manifest and shares one entry helper across development and production:
+For applications with a Vite frontend (`vite` in `package.json`), `bazig_assets` parses Vite's production manifest and shares one entry helper across development and production:
 
 ```zig
 var manifest = try assets.ViteManifest.load(gpa, io, build_dir, assets.ViteManifest.max_bytes);
@@ -91,6 +91,6 @@ In development (`APP_ENV=development` and `BAZIG_DEV_RELOAD=1`), `register` expo
 
 - `bazig serve [--client]` watches `src/`, `database/`, `resources/`, `build.zig`, `build.zig.zon` and `.env` (except `src/generated/` and `resources/js/generated/`), rebuilds without Node, rotates `BAZIG_DEV_TOKEN`, keeps the last working server on compilation or configuration failure, and optionally reruns `zig build client` when backend sources change (`--client` or `BAZIG_DEV_CLIENT=1`).
 - `bazig dev [--spa|--backend] [--client] [--vite-host=HOST] [--vite-port=PORT]` supervises Bazig and Vite together with prefixed logs, coordinated startup, pinned backend ports across rebuilds, and full process-tree shutdown. Backend-first mode (default when no root `index.html` exists) passes `BAZIG_VITE_URL` to Bazig; SPA mode (`--spa` or root `index.html`) passes `BAZIG_BACKEND_URL` to Vite for same-origin API proxying. Frontend edits under `resources/js/` and `resources/css/` go straight to Vite HMR without restarting Zig. Never installs npm packages automatically.
-- `bazig build --release [--optimize=safe|fast|small] [--prefix=PATH] [--target=TRIPLE]` runs Vite build and validates the manifest when `package.json` exists, or fingerprints static files under `resources/` (excluding `views/` and `lang/`) with `assets.build` in Node-free projects, then compiles Zig (`ReleaseSafe` by default) and installs `public/` into `<prefix>/public/`.
+- `bazig build --release [--optimize=safe|fast|small] [--prefix=PATH] [--target=TRIPLE]` runs Vite build and validates the manifest when `package.json` mentions `vite`, or fingerprints static files under `resources/` (excluding `views/` and `lang/`) with `assets.build` in other projects, then compiles Zig (`ReleaseSafe` by default) and installs `public/` into `<prefix>/public/`.
 
 Run `zig build test-assets` for the unit tests ([tests/assets.zig](../tests/assets.zig), [tests/assets_vite.zig](../tests/assets_vite.zig), [tests/assets_reload.zig](../tests/assets_reload.zig)) and `python tests/frontend_tooling.py -v` for end-to-end CLI and Vite checks.

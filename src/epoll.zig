@@ -292,7 +292,7 @@ pub fn openListener(address: net.IpAddress, reuse_address: bool, reuse_port: boo
 }
 
 pub fn init(gpa: std.mem.Allocator, io: Io, count: usize, header_ms: u32, listen_fd: i32, owns_listen: bool) !Poll {
-    const entries = try gpa.alloc(Entry, count);
+    const entries = try @import("workspace.zig").reserve(gpa, Entry, count);
     errdefer gpa.free(entries);
     const out_buf = try gpa.alloc(u8, 64 * 1024);
     errdefer gpa.free(out_buf);

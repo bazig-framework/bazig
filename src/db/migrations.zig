@@ -263,7 +263,7 @@ fn dropAllMysql(conn: Conn, gpa: std.mem.Allocator) !usize {
         }
     }
     try conn.script("SET FOREIGN_KEY_CHECKS = 0");
-    defer conn.script("SET FOREIGN_KEY_CHECKS = 1") catch {};
+    errdefer conn.script("SET FOREIGN_KEY_CHECKS = 1") catch {};
     for (list.items) |obj| {
         var sql_buf: [600]u8 = undefined;
         var w: std.Io.Writer = .fixed(&sql_buf);
@@ -271,5 +271,6 @@ fn dropAllMysql(conn: Conn, gpa: std.mem.Allocator) !usize {
         try Dialect.mysql.quoteIdent(&w, obj.name);
         try conn.script(w.buffered());
     }
+    try conn.script("SET FOREIGN_KEY_CHECKS = 1");
     return list.items.len;
 }

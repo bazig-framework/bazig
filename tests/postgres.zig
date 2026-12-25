@@ -80,9 +80,9 @@ fn mockPgServer(listener: *std.Io.net.Server, io: std.Io) void {
     var scratch: [2048]u8 = undefined;
     in.readSliceAll(scratch[0 .. startup_len - 4]) catch return;
 
-    // 2. Request cleartext password auth (type 3).
+    const cleartext_password = 3;
     var auth_req: [4]u8 = undefined;
-    std.mem.writeInt(u32, &auth_req, 3, .big);
+    std.mem.writeInt(u32, &auth_req, cleartext_password, .big);
     writeMsg(out, 'R', &auth_req) catch return;
     out.flush() catch return;
 
@@ -199,6 +199,63 @@ test "postgres wire client authenticates, queries typed columns and maps SQLSTAT
 
     try t.expectError(error.Constraint, d.exec("INSERT INTO demo VALUES($1)", &.{.{ .int = 42 }}));
     try t.expect(std.mem.find(u8, d.errorMessage(), "duplicate key") != null);
+}
+
+/// Answers every query with its one text parameter, as a `float8` column.
+fn echoFloatServer(listener: *std.Io.net.Server, io: std.Io) !void {
+    const stream = try listener.accept(io);
+    defer stream.close(io);
+    var rbuf: [4096]u8 = undefined;
+    var wbuf: [4096]u8 = undefined;
+    var reader = stream.reader(io, &rbuf);
+    var writer = stream.writer(io, &wbuf);
+    const in = &reader.interface;
+    const out = &writer.interface;
+    var scratch: [2048]u8 = undefined;
+    try in.readSliceAll(scratch[0 .. try in.takeInt(u32, .big) - 4]);
+    try writeMsg(out, 'R', &.{ 0, 0, 0, 0 });
+    try writeMsg(out, 'Z', "I");
+    try out.flush();
+    while (true) {
+        const msg = try readFrontendMsg(in, &scratch);
+        switch (msg.tag) {
+            'B' => {
+                var bind: std.Io.Reader = .fixed(msg.payload);
+                try bind.discardAll("\x00\x00".len + 2 + 2 + 2);
+                const text = try bind.take(try bind.takeInt(u32, .big));
+                try writeMsg(out, 'T', "\x00\x01" ++ "v\x00" ++ "\x00\x00\x00\x00" ++ "\x00\x00" ++ "\x00\x00\x02\xbd" ++ "\x00\x08" ++ "\xff\xff\xff\xff" ++ "\x00\x00");
+                var row: [512]u8 = undefined;
+                var w: std.Io.Writer = .fixed(&row);
+                try w.writeInt(u16, 1, .big);
+                try w.writeInt(u32, @intCast(text.len), .big);
+                try w.writeAll(text);
+                try writeMsg(out, 'D', w.buffered());
+                try writeMsg(out, 'C', "SELECT 1\x00");
+            },
+            'S' => {
+                try writeMsg(out, 'Z', "I");
+                try out.flush();
+            },
+            'X' => return,
+            else => {},
+        }
+    }
+}
+
+test "postgres round-trips the largest and smallest floats" {
+    const addr = try std.Io.net.IpAddress.parseIp4("127.0.0.1", 0);
+    var listener = try addr.listen(t.io, .{ .reuse_address = true });
+    defer listener.deinit(t.io);
+    var task = try t.io.concurrent(echoFloatServer, .{ &listener, t.io });
+    defer task.cancel(t.io) catch {};
+    var conn = try pg.Connection.connect(t.allocator, t.io, .{ .port = listener.socket.address.getPort(), .sslmode = .disable });
+    defer conn.close();
+    for ([_]f64{ 2, -0.5, 1e300, -std.math.floatMax(f64), -std.math.floatTrueMin(f64), std.math.inf(f64) }) |v| {
+        var rows = try conn.db().query("SELECT $1::float8", &.{.{ .real = v }});
+        defer rows.deinit();
+        try t.expect(try rows.next());
+        try t.expectEqual(v, try rows.real(0));
+    }
 }
 
 fn loadTestEnv(gpa: std.mem.Allocator) !std.process.Environ.Map {

@@ -10,6 +10,16 @@ pub const scram = @import("scram.zig");
 pub const SslMode = bazig_db.SslMode;
 
 const oid_bytea: u32 = 17;
+
+const protocol_3_0: u32 = 3 << 16;
+const ssl_request_code: u32 = 80877103;
+
+const auth_ok: u32 = 0;
+const auth_cleartext_password: u32 = 3;
+const auth_sasl: u32 = 10;
+const auth_sasl_continue: u32 = 11;
+const auth_sasl_final: u32 = 12;
+
 const default_max_message_bytes: usize = 64 * 1024 * 1024;
 
 pub const Config = struct {
@@ -244,7 +254,7 @@ const State = struct {
         const w = s.transport.writer();
         if (cfg.sslmode != .disable) {
             try w.writeInt(u32, 8, .big);
-            try w.writeInt(u32, 80877103, .big);
+            try w.writeInt(u32, ssl_request_code, .big);
             try s.transport.flush();
             const reply = try s.transport.reader().takeByte();
             if (reply != 'S') return error.AuthFailed;
@@ -254,7 +264,7 @@ const State = struct {
         const out = s.transport.writer();
         var body: std.ArrayList(u8) = .empty;
         defer body.deinit(s.gpa);
-        try body.appendSlice(s.gpa, &.{ 0x00, 0x03, 0x00, 0x00 }); // Protocol 3.0
+        try appendInt(&body, s.gpa, u32, protocol_3_0);
         try appendParam(&body, s.gpa, "user", cfg.user);
         try appendParam(&body, s.gpa, "database", cfg.database);
         try appendParam(&body, s.gpa, "client_encoding", "UTF8");
@@ -272,19 +282,19 @@ const State = struct {
                     if (msg.payload.len < 4) return s.protoFail();
                     const auth_kind = std.mem.readInt(u32, msg.payload[0..4], .big);
                     switch (auth_kind) {
-                        0 => {}, // AuthenticationOk
-                        3 => { // CleartextPassword
+                        auth_ok => {},
+                        auth_cleartext_password => {
                             if (!bazig_db.mayRevealPassword(cfg.host, cfg.sslmode, cfg.allow_insecure_auth)) return error.InsecureAuth;
                             try writeTagged(s, 'p', cfg.password, true);
                         },
-                        10 => { // AuthenticationSASL
+                        auth_sasl => {
                             if (std.mem.find(u8, msg.payload[4..], "SCRAM-SHA-256") == null) return error.AuthFailed;
                             scram_client = scram.Client.init(s.io);
                             var first_buf: [256]u8 = undefined;
                             const first = scram_client.?.firstMessage("", &first_buf) catch return error.AuthFailed;
                             try writeSaslInitial(s, "SCRAM-SHA-256", first);
                         },
-                        11 => { // AuthenticationSASLContinue
+                        auth_sasl_continue => {
                             const client = &(scram_client orelse return s.protoFail());
                             var final_buf: [256]u8 = undefined;
                             const reply_msg = client.step(cfg.password, msg.payload[4..], &final_buf) catch |err| switch (err) {
@@ -293,7 +303,7 @@ const State = struct {
                             };
                             try writeTagged(s, 'p', reply_msg, false);
                         },
-                        12 => { // AuthenticationSASLFinal
+                        auth_sasl_final => {
                             const client = &(scram_client orelse return s.protoFail());
                             client.verifyServerFinal(msg.payload[4..]) catch |err| switch (err) {
                                 error.AuthFailed => return error.AuthFailed,
@@ -363,7 +373,7 @@ const State = struct {
                         wire.appendSlice(s.gpa, txt) catch return error.OutOfMemory;
                     },
                     .real => |v| {
-                        var num: [64]u8 = undefined;
+                        var num: [std.fmt.float.bufferSize(.decimal, f64)]u8 = undefined;
                         const txt = std.fmt.bufPrint(&num, "{d}", .{v}) catch unreachable;
                         appendInt(wire, s.gpa, i32, @intCast(txt.len)) catch return error.OutOfMemory;
                         wire.appendSlice(s.gpa, txt) catch return error.OutOfMemory;

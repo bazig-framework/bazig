@@ -61,7 +61,7 @@ Depth 1 waits for each reply before sending the next request. Depth 16 sends 16 
 
 ### HTTP results
 
-One AMD Ryzen 9 9900X (12 cores, 24 threads) ran every test, with Zig 0.17.1 and `-Doptimize=fast`. The figures were measured for 0.1.0 in December 2026, before the HTTP changes listed as unreleased in the [changelog](../../CHANGELOG.md).
+One AMD Ryzen 9 9900X (12 cores, 24 threads) ran every test, with Zig 0.17.1 and `-Doptimize=fast`. The figures were measured for 0.1.0 in December 2026, before the HTTP changes made after that release.
 
 The Linux runs used a later build than the WSL2 and Windows runs, with indexed routing among other changes. Differences between hosts therefore do not come from the system alone.
 

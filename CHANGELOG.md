@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- **CLI:** `bazig serve` ignores `src/generated/`, so a build step that writes there no longer triggers another build.
+- **SQLite:** pooled connections reuse prepared statements and skip SQLite's own locking. Safe builds compile the bundled SQLite without undefined-behavior checks.
+- **HTTP:** the `epoll` backend no longer enters the kernel to read the clock. The threaded backend sends pages of up to 16 KiB in one write.
+- **Memory:** safe builds no longer commit request buffers that are never used.
+- **Journal:** faster search and listings. Run `migrate` to apply `0005_category_feed`.
+
 ## 0.1.0
 
 First public release of Bazig, targeting Zig 0.17.1 on Windows development and Linux deployment.

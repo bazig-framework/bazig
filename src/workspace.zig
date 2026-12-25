@@ -13,7 +13,7 @@ pub fn init(gpa: std.mem.Allocator, config: Config) !Workspace {
     try config.validate();
     const h = config.header_bytes;
     const end = 2 * h + config.body_bytes + 1;
-    const storage = try gpa.alloc(u8, end + config.scratch_bytes);
+    const storage = try reserve(gpa, u8, end + config.scratch_bytes);
     return .{
         .gpa = gpa,
         .storage = storage,
@@ -22,6 +22,14 @@ pub fn init(gpa: std.mem.Allocator, config: Config) !Workspace {
         .body = storage[2 * h .. end],
         .scratch = .init(storage[end..]),
     };
+}
+
+/// Allocate `n` > 0 items without touching them. `Allocator.alloc` fills them in safe builds, which
+/// commits memory that most servers never use.
+pub fn reserve(gpa: std.mem.Allocator, comptime T: type, n: usize) ![]T { // internal
+    const len = std.math.mul(usize, @sizeOf(T), n) catch return error.OutOfMemory;
+    const ptr = gpa.rawAlloc(len, .of(T), @returnAddress()) orelse return error.OutOfMemory;
+    return @as([*]T, @ptrCast(@alignCast(ptr)))[0..n];
 }
 
 pub fn deinit(space: *Workspace) void {

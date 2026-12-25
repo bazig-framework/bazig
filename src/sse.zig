@@ -379,7 +379,7 @@ pub const Pool = struct {
     pub fn init(gpa: std.mem.Allocator, io: Io, streams: usize, heartbeat_ms: u32, drain_ms: u32, metrics: ?*Registry) !Pool {
         const slots = try gpa.alloc(Slot, streams);
         errdefer gpa.free(slots);
-        const bytes = try gpa.alloc(u8, streams * slot_bytes);
+        const bytes = try @import("workspace.zig").reserve(gpa, u8, streams * slot_bytes);
         errdefer gpa.free(bytes);
         const storage = try gpa.alloc(Io.Operation.Storage, 2 * streams + @intFromBool(is_linux));
         errdefer gpa.free(storage);

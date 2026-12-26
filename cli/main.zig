@@ -73,6 +73,42 @@ fn zigBuild(init: std.process.Init, argv: []const []const u8) !void {
     if (!(try child.wait(init.io)).success()) return error.BuildFailed;
 }
 
+fn warnVersionMismatch(init: std.process.Init) void {
+    const arena = init.arena.allocator();
+    const io = init.io;
+    const zon = std.Io.Dir.cwd().readFileAlloc(io, "build.zig.zon", arena, .limited(64 * 1024)) catch return;
+    const bazig_at = std.mem.find(u8, zon, ".bazig") orelse return;
+    const after = zon[bazig_at..];
+    var project_version: ?[]const u8 = null;
+    if (std.mem.find(u8, after, ".path")) |p_idx| {
+        if (quotedAfter(after[p_idx..])) |rel| {
+            const fw_zon_path = std.fs.path.join(arena, &.{ rel, "build.zig.zon" }) catch return;
+            const fw_zon = std.Io.Dir.cwd().readFileAlloc(io, fw_zon_path, arena, .limited(64 * 1024)) catch return;
+            if (std.mem.find(u8, fw_zon, ".version")) |v_idx| project_version = quotedAfter(fw_zon[v_idx..]);
+        }
+    } else if (std.mem.find(u8, after, ".url")) |u_idx| {
+        if (quotedAfter(after[u_idx..])) |url| {
+            if (std.mem.find(u8, url, "/v")) |v_at| {
+                const start = v_at + 2;
+                var end = start;
+                while (end < url.len and (std.ascii.isDigit(url[end]) or url[end] == '.')) end += 1;
+                if (end > start) project_version = url[start..end];
+            }
+        }
+    }
+    if (project_version) |ver| {
+        if (!std.mem.eql(u8, ver, bazig.version)) {
+            std.debug.print("bazig: warning: CLI version {s} differs from project Bazig version {s}\n", .{ bazig.version, ver });
+        }
+    }
+}
+
+fn quotedAfter(slice: []const u8) ?[]const u8 {
+    const q1 = std.mem.findScalar(u8, slice, '"') orelse return null;
+    const q2 = std.mem.findScalarPos(u8, slice, q1 + 1, '"') orelse return null;
+    return slice[q1 + 1 .. q2];
+}
+
 fn run(init: std.process.Init) !void {
     const args = try init.minimal.args.toSlice(init.arena.allocator());
     const stdout = std.Io.File.stdout();
@@ -88,12 +124,16 @@ fn run(init: std.process.Init) !void {
             .vue => if (options.auth) "bazig migrate\nnpm ci\nbazig dev\n" else "npm ci\nbazig dev\n",
             .minimal, .api => "bazig serve\n",
         };
+        if (eq(args[2], ".")) {
+            return stdout.writeStreamingAll(init.io, try std.fmt.allocPrint(init.arena.allocator(), "Created project in current directory\n{s}", .{next_steps}));
+        }
         return stdout.writeStreamingAll(init.io, try std.fmt.allocPrint(init.arena.allocator(), "Created {s}\ncd {s}\n{s}", .{
             args[2],
             args[2],
             next_steps,
         }));
     }
+    if (!eq(cmd, "--version")) warnVersionMismatch(init);
     if (std.mem.startsWith(u8, cmd, "make:")) return make.run(init, cmd, args[2..]);
     if (eq(cmd, "deploy:check") and args.len == 2) return @import("deploy_check.zig").run(init);
     if (eq(cmd, "lang:check")) return langCheck(init, args[2..]);

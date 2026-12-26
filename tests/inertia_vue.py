@@ -221,7 +221,7 @@ class InertiaVueStarter(unittest.TestCase):
                     self.skipTest("Chromium or browser runner unavailable")
 
                 port = free_port()
-                exe = app / "zig-out/bin" / ("bazig-app.exe" if os.name == "nt" else "bazig-app")
+                exe = app / "zig-out/bin" / (f"{app.name}.exe" if os.name == "nt" else app.name)
                 self.run_cmd(
                     ["node", str(BROWSER_SCRIPT), str(exe), str(app / "zig-out"), str(port), chromium, preset],
                     cwd=ROOT,

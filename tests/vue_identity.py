@@ -21,7 +21,7 @@ class VueIdentity(unittest.TestCase):
         if not chrome:
             self.skipTest("Chromium unavailable")
         port = vue_spa.free_port()
-        exe = app / "zig-out/bin" / ("bazig-app.exe" if os.name == "nt" else "bazig-app")
+        exe = app / "zig-out/bin" / (f"{app.name}.exe" if os.name == "nt" else app.name)
         env = dict(os.environ, APP_PORT=str(port), APP_ENV="development")
         log = app / "development.log"
         with log.open("w") as stream, subprocess.Popen(
@@ -44,7 +44,7 @@ class VueIdentity(unittest.TestCase):
                    MAIL_FROM_ADDRESS="app@example.org", MAIL_PORT=str(smtp))
         if queued:
             env["MAIL_QUEUE_KEY"] = secrets.token_hex(32)
-        exe = app / "zig-out/bin" / ("bazig-app.exe" if os.name == "nt" else "bazig-app")
+        exe = app / "zig-out/bin" / (f"{app.name}.exe" if os.name == "nt" else app.name)
         with subprocess.Popen([binary, "--quiet", "--disable-version-check", "--smtp-disable-rdns",
                                "--smtp", f"127.0.0.1:{smtp}", "--listen", f"127.0.0.1:{ui}"],
                               cwd=app) as sink:

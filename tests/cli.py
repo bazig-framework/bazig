@@ -75,7 +75,7 @@ class Projects(unittest.TestCase):
         self.cli("test")
         self.assertIn("GET\t/\thome", self.cli("routes"))
         subprocess.run(["zig", "build"], cwd=self.cwd, check=True, timeout=120)
-        check_runs_without_stdin(starter / "zig-out/bin" / ("bazig-app.exe" if os.name == "nt" else "bazig-app"), starter)
+        check_runs_without_stdin(starter / "zig-out/bin" / ("demo-blog.exe" if os.name == "nt" else "demo-blog"), starter)
         for name in ("Caddyfile", "nginx.conf", "Dockerfile", "demo-blog.service", "demo-blog.env.example"):
             self.assertTrue((starter / "deploy" / name).is_file(), name)
         self.assertNotIn("@", (starter / "deploy/Dockerfile").read_text().replace("@sha", ""))
@@ -175,7 +175,7 @@ class Projects(unittest.TestCase):
         self.assertIn("applied\t0001_identity", self.cli("migrate:status"))
         self.assertIn("POST\t/login", self.cli("routes"))
         subprocess.run(["zig", "build"], cwd=self.cwd, check=True, timeout=120)
-        exe = self.cwd / "zig-out/bin" / ("bazig-app.exe" if os.name == "nt" else "bazig-app")
+        exe = self.cwd / "zig-out/bin" / ("identity.exe" if os.name == "nt" else "identity")
         with subprocess.Popen([exe], cwd=self.cwd, env=dict(os.environ, APP_PORT="0"),
                               stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                               stderr=subprocess.DEVNULL, text=True) as server:
@@ -222,7 +222,7 @@ class Projects(unittest.TestCase):
                        cwd=self.cwd, check=True, timeout=180)
 
     def browse_web_app(self):
-        exe = self.cwd / "zig-out/bin" / ("bazig-app.exe" if os.name == "nt" else "bazig-app")
+        exe = self.cwd / "zig-out/bin" / ("notes-app.exe" if os.name == "nt" else "notes-app")
         env = dict(os.environ, APP_PORT="0", APP_HOST="127.0.0.1")
         with subprocess.Popen([exe], cwd=self.cwd, env=env, stdin=subprocess.PIPE,
                               stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True) as server:
@@ -343,6 +343,38 @@ class Projects(unittest.TestCase):
         subprocess.run(["zig", "build"], cwd=self.cwd, check=True, timeout=120)
         subprocess.run(["zig", "build", "-Dtarget=x86_64-linux", "--prefix", "zig-out/linux"],
                        cwd=self.cwd, check=True, timeout=120)
+
+    def test_existing_dir_binary_name_and_version_warning(self):
+        # Generate into an existing folder with brand files and README.md.
+        existing = self.cwd / "demo-site"
+        (existing / "brand").mkdir(parents=True)
+        (existing / "brand/logo.svg").write_text("<svg/>")
+        (existing / "README.md").write_text("# Keep my README\n")
+        self.cli("new", "demo-site", "--minimal")
+        self.assertEqual((existing / "README.md").read_text(), "# Keep my README\n")
+        self.assertEqual((existing / "brand/logo.svg").read_text(), "<svg/>")
+        self.assertIn('.name = "demo-site"', (existing / "build.zig").read_text())
+        self.assertIn("/opt/demo-site/bin/demo-site", (existing / "deploy/demo-site.service").read_text())
+
+        # Generate in-place with `bazig new .`.
+        inplace = self.cwd / "my-existing-app"
+        inplace.mkdir()
+        (inplace / "notes.txt").write_text("keep")
+        saved_cwd = self.cwd
+        self.cwd = inplace
+        self.cli("new", ".", "--minimal")
+        self.assertEqual((inplace / "notes.txt").read_text(), "keep")
+        self.assertIn('.name = "my-existing-app"', (inplace / "build.zig").read_text())
+
+        # Version mismatch warning when project framework version differs from CLI.
+        fake_fw = self.cwd / "fake-fw"
+        fake_fw.mkdir()
+        (fake_fw / "build.zig.zon").write_text('.{ .name = .bazig, .version = "9.9.9" }\n')
+        zon = (inplace / "build.zig.zon").read_text()
+        (inplace / "build.zig.zon").write_text(re.sub(r'\.path = "[^"]+"', '.path = "fake-fw"', zon))
+        warn_res = subprocess.run([CLI, "routes"], cwd=inplace, text=True, capture_output=True, timeout=30)
+        self.assertIn("differs from project Bazig version 9.9.9", warn_res.stderr)
+        self.cwd = saved_cwd
 
 
 if __name__ == "__main__":

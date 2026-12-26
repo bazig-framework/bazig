@@ -87,7 +87,10 @@ pub fn parseOptions(flags: []const []const u8) !Options {
 }
 
 fn file(dir: Dir, io: std.Io, name: []const u8, bytes: []const u8) !void {
-    try dir.writeFile(io, .{ .sub_path = name, .data = bytes, .flags = .{ .exclusive = true } });
+    dir.writeFile(io, .{ .sub_path = name, .data = bytes, .flags = .{ .exclusive = true } }) catch |err| {
+        if (err == error.PathAlreadyExists and (std.mem.eql(u8, name, "README.md") or std.mem.eql(u8, name, ".gitignore"))) return;
+        return err;
+    };
 }
 
 fn replaceSource(arena: std.mem.Allocator, source: []const u8, needle: []const u8, replacement: []const u8) ![]u8 {
@@ -248,21 +251,37 @@ fn frameworkDependency(init: std.process.Init, name: []const u8, cwd: []const u8
     defer package.close(io);
     try package.access(io, "src/root.zig", .{});
     try package.access(io, "build.zig.zon", .{});
-    const project = try path.join(arena, &.{ cwd, name });
+    const project = if (std.mem.eql(u8, name, ".")) cwd else try path.join(arena, &.{ cwd, name });
     const relative = try path.relativeAlloc(arena, cwd, init.environ_map, project, absolute);
     if (path.isAbsolute(relative)) return error.UseSameVolumeAsFramework;
     if (@import("builtin").os.tag == .windows) std.mem.replaceScalar(u8, relative, '\\', '/');
     return .{ .zon = try std.fmt.allocPrint(arena, ".{{ .path = \"{f}\" }}", .{std.zig.fmtString(relative)}), .path = relative };
 }
 
-pub fn generate(init: std.process.Init, name: []const u8, options: Options) !void {
-    if (name.len == 0 or name.len > 100) return error.InvalidProjectName;
-    for (name) |c| if (!std.ascii.isAlphanumeric(c) and c != '-' and c != '_') return error.InvalidProjectName;
+fn projectNameFromTarget(arena: std.mem.Allocator, target: []const u8, cwd: []const u8) ![]const u8 {
+    if (!std.mem.eql(u8, target, ".")) {
+        if (target.len == 0 or target.len > 100) return error.InvalidProjectName;
+        for (target) |c| if (!std.ascii.isAlphanumeric(c) and c != '-' and c != '_') return error.InvalidProjectName;
+        return target;
+    }
+    const base = path.basename(cwd);
+    if (base.len == 0 or base.len > 100) return error.InvalidProjectName;
+    const sanitized = try arena.dupe(u8, base);
+    for (sanitized) |*c| {
+        if (!std.ascii.isAlphanumeric(c.*) and c.* != '-' and c.* != '_') c.* = '-';
+    }
+    const trimmed = std.mem.trim(u8, sanitized, "-");
+    if (trimmed.len == 0) return error.InvalidProjectName;
+    return trimmed;
+}
+
+pub fn generate(init: std.process.Init, target: []const u8, options: Options) !void {
     const template = options.template;
     const arena = init.arena.allocator();
     const io = init.io;
     const cwd = try std.process.currentPathAlloc(io, arena);
-    const dependency = try frameworkDependency(init, name, cwd);
+    const name = try projectNameFromTarget(arena, target, cwd);
+    const dependency = try frameworkDependency(init, target, cwd);
     const package_name = try std.fmt.allocPrint(arena, "app_{s}", .{name});
     std.mem.replaceScalar(u8, package_name, '-', '_');
     var salt: u32 = undefined;
@@ -287,11 +306,17 @@ pub fn generate(init: std.process.Init, name: []const u8, options: Options) !voi
         \\}}
         \\
     , .{ std.zig.fmtId(package_name), fingerprint, dependency.zon, if (template == .vue and options.auth) try std.mem.concat(arena, u8, &.{ extra_paths, ", \"database\"" }) else extra_paths });
-    try Dir.cwd().createDir(io, name, .default_dir);
-    const dir = try Dir.cwd().openDir(io, name, .{});
-    defer dir.close(io);
-    try dir.createDir(io, "src", .default_dir);
+    const in_place = std.mem.eql(u8, target, ".");
+    if (!in_place) {
+        Dir.cwd().createDir(io, target, .default_dir) catch |err| switch (err) {
+            error.PathAlreadyExists => {},
+            else => return err,
+        };
+    }
+    const dir = if (in_place) Dir.cwd() else try Dir.cwd().openDir(io, target, .{});
+    defer if (!in_place) dir.close(io);
     try file(dir, io, "build.zig.zon", manifest);
+    try dir.createDirPath(io, "src");
     const env = try envFor(arena, options);
     try file(dir, io, ".env.example", env);
     try file(dir, io, ".env", env);
@@ -323,7 +348,7 @@ pub fn generate(init: std.process.Init, name: []const u8, options: Options) !voi
             try file(dir, io, "src/main.zig", @embedFile("templates/main.zig"));
             try file(dir, io, "src/routes.zig", if (template == .api) @embedFile("templates/api.zig") else @embedFile("templates/minimal.zig"));
             if (template == .api) {
-                try dir.createDir(io, "src/controllers", .default_dir);
+                try dir.createDirPath(io, "src/controllers");
                 try file(dir, io, "src/contracts.zig", @embedFile("templates/api_contracts.zig"));
                 try file(dir, io, "src/controllers/posts.zig", @embedFile("templates/posts.zig"));
             }
@@ -334,20 +359,20 @@ pub fn generate(init: std.process.Init, name: []const u8, options: Options) !voi
         },
         .mvc => try mvcFiles(arena, dir, io, options),
         .auth => {
-            for ([_][]const u8{ "database", "storage" }) |sub| try dir.createDir(io, sub, .default_dir);
+            for ([_][]const u8{ "database", "storage" }) |sub| try dir.createDirPath(io, sub);
             try writeDriver(arena, dir, io, options.db, options.registration == .open);
             try @import("auth_files.zig").generate(arena, dir, io, false, @tagName(options.db), options.db.module(), options.registration == .open);
             try file(dir, io, "storage/.gitignore", "*\n!.gitignore\n");
         },
         .web => {
-            for ([_][]const u8{ "src/controllers", "database", "database/migrations", "storage" }) |sub| try dir.createDir(io, sub, .default_dir);
+            for ([_][]const u8{ "src/controllers", "database", "database/migrations", "storage" }) |sub| try dir.createDirPath(io, sub);
             try @import("web_files.zig").generate(dir, io);
             try file(dir, io, "storage/.gitignore", "*\n!.gitignore\n");
             try file(dir, io, "README.md", web_readme);
         },
         .vue => {
             if (options.auth) {
-                for ([_][]const u8{ "database", "storage" }) |sub| try dir.createDir(io, sub, .default_dir);
+                for ([_][]const u8{ "database", "storage" }) |sub| try dir.createDirPath(io, sub);
                 try file(dir, io, "database/root.zig", @embedFile("templates/auth/database/root.zig"));
                 try writeDriver(arena, dir, io, options.db, options.registration == .open);
                 try file(dir, io, "src/commands.zig", @embedFile("templates/auth/src/commands.zig"));
@@ -370,7 +395,7 @@ pub fn generate(init: std.process.Init, name: []const u8, options: Options) !voi
                     "resources/js/router",
                     "resources/js/types",
                     "resources/js/__tests__",
-                }) |sub| try dir.createDir(io, sub, .default_dir);
+                }) |sub| try dir.createDirPath(io, sub);
 
                 inline for (.{
                     "build.zig",
@@ -435,7 +460,7 @@ pub fn generate(init: std.process.Init, name: []const u8, options: Options) !voi
                     "resources/js/pages",
                     "resources/js/types",
                     "resources/js/__tests__",
-                }) |sub| try dir.createDir(io, sub, .default_dir);
+                }) |sub| try dir.createDirPath(io, sub);
 
                 inline for (.{
                     "build.zig",
@@ -499,6 +524,10 @@ pub fn generate(init: std.process.Init, name: []const u8, options: Options) !voi
         else
             "export const registrationOpen = true;\n");
     }
+    const build_src = try dir.readFileAlloc(io, "build.zig", arena, .limited(256 * 1024));
+    const binary_decl = try std.fmt.allocPrint(arena, ".name = \"{s}\"", .{name});
+    const patched = try std.mem.replaceOwned(u8, arena, build_src, ".name = \"bazig-app\"", binary_decl);
+    try dir.writeFile(io, .{ .sub_path = "build.zig", .data = patched });
 }
 
 const web_readme =

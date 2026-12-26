@@ -278,7 +278,8 @@ pub const Response = struct {
     ) !void {
         const method = res.request.head.method;
         if (method != .GET and method != .HEAD) return error.InvalidMethod;
-        for ([_][]const u8{ mime, cache }) |value| {
+        for ([_]?[]const u8{ mime, cache, encoding }) |maybe| {
+            const value = maybe orelse continue;
             if (std.mem.trim(u8, value, " ").len == 0) return error.InvalidHeader;
             for (value) |c| if (c < 32 or c > 126) return error.InvalidHeader;
         }

@@ -126,15 +126,28 @@ fn rejected(ctx: *b.Context) !void {
     try t.expectError(error.ResponseCommitted, ctx.setCookie("a=b"));
 }
 
+fn badAssetEncoding(ctx: *b.Context) !void {
+    for ([_][]const u8{ "", "   ", "gzip\r\nx-injected: 1", "br\x7f" }) |enc| {
+        try t.expectError(error.InvalidHeader, ctx.response.sendAssetEncoded("hi", "text/plain", "no-cache", "\"v1\"", enc, true));
+    }
+    try ctx.text("ok");
+}
+
 test "setHeader refuses framing headers, injection and more than its fixed budget" {
     var app = try b.Application.init(t.allocator, .{});
     defer app.deinit();
     try app.get("/", rejected);
+    try app.get("/asset-enc", badAssetEncoding);
     app.finalize();
-    var res = try b.testing.Client.init(&app, t.allocator, t.io).get("/");
+    const client = b.testing.Client.init(&app, t.allocator, t.io);
+    var res = try client.get("/");
     defer res.deinit();
     try res.expectStatus(.ok);
     try expectHeader(&res, "x-a", "2");
+    var enc = try client.get("/asset-enc");
+    defer enc.deinit();
+    try enc.expectStatus(.ok);
+    try enc.expectBody("ok");
 }
 
 fn formRoute(ctx: *b.Context) !void {

@@ -1,6 +1,6 @@
 # De la première application à la production
 
-<!-- source-sha256: 02becada917285840fdfbbbdbbac3aa1c86e6575d3a2d7b940300c11c2d2c346 -->
+<!-- source-sha256: 4209d4556409bfcaa9721475b19fd50e2f54450fa842eb23ea07d8a23246f51a -->
 
 Ce tutoriel part de `bazig new` et vous guide jusqu’au déploiement sur un serveur Linux, avec TLS, un service systemd, une sauvegarde et une sonde de santé. Il utilise le modèle MVC avec comptes et SQLite. Installez Zig 0.17.1. Vous pouvez développer sous Windows ou Linux. Pour la production, prévoyez un hôte Linux x86_64 et un proxy inverse.
 
@@ -43,7 +43,7 @@ Ici, `t` désigne `std.testing` et `app` l’application finalisée. Lancez `zig
 zig build -Doptimize=ReleaseSafe -Dtarget=x86_64-linux-musl --prefix out
 ```
 
-ReleaseSafe conserve les contrôles de sécurité, ce qui convient à un service public. La commande produit un seul binaire statique, `out/bin/bazig-app`, qui inclut SQLite. Elle fonctionne aussi sous Windows.
+ReleaseSafe conserve les contrôles de sécurité, ce qui convient à un service public. La commande produit un seul binaire statique, `out/bin/notes`, qui inclut SQLite. Elle fonctionne aussi sous Windows.
 
 ## 4. Préparer l’hôte
 
@@ -53,7 +53,7 @@ ReleaseSafe conserve les contrôles de sécurité, ce qui convient à un service
 sudo useradd --system --home /var/lib/notes --shell /usr/sbin/nologin notes
 sudo install -d -o notes -g notes -m 750 /var/lib/notes
 sudo install -d -m 755 /opt/notes/bin
-sudo install -m 755 out/bin/bazig-app /opt/notes/bin/
+sudo install -m 755 out/bin/notes /opt/notes/bin/
 sudo install -d -m 750 /etc/notes
 sudo install -m 640 -g notes deploy/notes.env.example /etc/notes/notes.env
 sudo cp deploy/notes.service /etc/systemd/system/
@@ -66,7 +66,7 @@ Modifiez `/etc/notes/notes.env`. Si l’application signe des cookies ou des URL
 ```sh
 set -a; . /etc/notes/notes.env; set +a
 bazig deploy:check
-sudo -u notes sh -c 'set -a; . /etc/notes/notes.env; /opt/notes/bin/bazig-app migrate'
+sudo -u notes sh -c 'set -a; . /etc/notes/notes.env; /opt/notes/bin/notes migrate'
 sudo systemctl daemon-reload && sudo systemctl enable --now notes
 ```
 
@@ -79,8 +79,8 @@ Installez Caddy, copiez `deploy/Caddyfile` vers `/etc/caddy/Caddyfile`, remplace
 ## 7. Surveiller et sauvegarder
 
 - Configurez le répartiteur de charge ou la sonde de disponibilité pour interroger une route de disponibilité. Définissez `BAZIG_METRICS_ADDR=127.0.0.1:9090` pour collecter les métriques. Voir le [guide de l’observabilité](../observability.md#health).
-- Sauvegardez SQLite avec `bazig-app db:backup /var/lib/notes/backups/$(date +%F).sqlite`. La destination doit être nouvelle. Copiez également le dossier des fichiers téléversés. Les applications PostgreSQL utilisent `pg_dump` et une copie du dossier de stockage. Voir [Sauvegarder PostgreSQL](deploiement.md#sauvegarder-postgresql).
-- Pour une mise à jour, compilez et copiez le nouveau binaire, faites une sauvegarde, lancez `bazig-app migrate`, puis `sudo systemctl restart notes`. Les requêtes en cours se terminent avant l’arrêt.
+- Sauvegardez SQLite avec `notes db:backup /var/lib/notes/backups/$(date +%F).sqlite`. La destination doit être nouvelle. Copiez également le dossier des fichiers téléversés. Les applications PostgreSQL utilisent `pg_dump` et une copie du dossier de stockage. Voir [Sauvegarder PostgreSQL](deploiement.md#sauvegarder-postgresql).
+- Pour une mise à jour, compilez et copiez le nouveau binaire, faites une sauvegarde, lancez `notes migrate`, puis `sudo systemctl restart notes`. Les requêtes en cours se terminent avant l’arrêt.
 
 ## Pour aller plus loin
 

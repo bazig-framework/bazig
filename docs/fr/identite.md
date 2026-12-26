@@ -1,6 +1,6 @@
 # Identity
 
-<!-- source-sha256: edaae7991478004d3d6f595bf8485872458e5eac1e411d4b5cd52acb32ef79d8 -->
+<!-- source-sha256: ec86cc97e4f76d89239c0970d74638b5dc85ea9aa4da823f71b4490cc1a76b5a -->
 
 Le module facultatif `bazig_auth` dépend uniquement de `bazig` et de [`bazig_db`](donnees.md). Identity emprunte un `db.Conn` SQLite, PostgreSQL ou MySQL/MariaDB.
 
@@ -44,8 +44,8 @@ Empruntez une connexion en exclusivité jusqu’à la fin de l’opération. Fer
 
 - `store.register(name, email, password, now)` convertit les deux identifiants en minuscules. Les noms d’utilisateur comptent de 3 à 40 caractères, avec des lettres ASCII, chiffres, traits de soulignement et traits d’union. Le modèle accepte une syntaxe de courriel ASCII limitée, sur 254 octets au maximum. Les mots de passe font de 12 à 256 octets. Le hachage utilise Argon2id avec les paramètres OWASP de la bibliothèque standard. Une tentative de connexion avec une adresse inconnue déclenche une vérification factice.
 - Le service de notification reçoit un `Message` par valeur après validation de la transaction. Utilisez `FakeNotifier` dans les tests à un seul thread. Si la livraison échoue, l’enregistrement reste validé. Un utilisateur connecté peut appeler `resendVerification` depuis sa page de compte. Un nouveau code invalide les codes précédents du même type.
-- `verifyEmail` accepte un code pendant 24 heures. `requestPasswordReset` envoie un code valable une heure à une adresse existante. Les deux stockent uniquement l’empreinte SHA-256. Le formulaire de récupération renvoie la même réponse pour les comptes connus et inconnus, même si la livraison échoue. `requestPasswordReset` dure au moins `Store.recovery_floor` (deux secondes par défaut), afin de masquer la durée de livraison synchrone. Augmentez ce délai si la livraison dure plus longtemps. Les modèles fixent le délai à zéro quand `MAIL_QUEUE_KEY` met le code en file d’attente, car la livraison a alors lieu hors requête.
-- `resetPassword` consomme le code, remplace l’empreinte et révoque toutes les sessions et tous les jetons API du compte dans la même transaction.
+- `verifyEmail` accepte un code pendant 24 heures. `requestPasswordReset` envoie un code valable une heure à une adresse existante. Les deux stockent uniquement l’empreinte SHA-256. Le formulaire de récupération renvoie la même réponse pour les comptes connus et inconnus, même si la livraison échoue. `requestPasswordReset` dure au moins `Store.recovery_floor` (deux secondes par défaut), afin de masquer la durée de livraison synchrone. Augmentez ce délai si la livraison dure plus longtemps. Cette attente bloque le worker : avec `epoll`, appelez plutôt `requestPasswordResetDeferred(ctx, email, now, state, callback)`, comme le font les modèles. Cette méthode attend sans bloquer, journalise un échec de livraison et répond depuis `callback`. Les modèles fixent le délai à zéro quand `MAIL_QUEUE_KEY` met le code en file d’attente, car la livraison a alors lieu hors requête.
+- `resetPassword` consomme le code, remplace l’empreinte et révoque toutes les sessions et tous les jetons API du compte dans la même transaction. Il annule aussi un changement d’adresse en attente, tout comme `changePassword`. `confirmEmailChange` annule les codes de réinitialisation envoyés à l’ancienne adresse.
 
 ## Sessions et limites
 

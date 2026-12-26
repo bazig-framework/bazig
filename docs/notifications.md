@@ -127,10 +127,10 @@ identity.translations = notifications.Identity.Translations.of(&lang, "My App");
 // In the request handler, keep this copy alive through the store call.
 var local = identity.localized(lang.select(ctx, .{}).tag());
 store.notifier = local.notifier();
-try store.requestPasswordReset(email, now);
+try store.requestPasswordResetDeferred(ctx, email, now, {}, recoverySent); // Replies after the delay.
 ```
 
-The request copy shares the mailer and durable backend. It keeps the selected tag separate from concurrent requests. The application catalog supplies `auth.mail.verify.subject` and `auth.mail.reset.subject` with `{app}`, and the corresponding `.body` keys with `{code}` and `{minutes}`. The mailer renders plain text and escaped HTML. Only the form URL appears in the link.
+The request copy shares the mailer and durable backend. It keeps the selected tag separate from concurrent requests. The application catalog supplies `auth.mail.verify.subject` and `auth.mail.reset.subject` with `{app}`, and the corresponding `.body` keys with `{code}` and `{minutes}`. An email change uses the verify texts with its own expiry. The mailer renders plain text and escaped HTML. Only the form URL appears in the link.
 
 The [auth starter](identity.md) reads these settings:
 

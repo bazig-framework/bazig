@@ -907,7 +907,8 @@ pub const DateStyle = enum { short, medium, long, full };
 pub const LocalParts = struct
 pub fn localParts(unix_sec: i64, zone: ?*const Zone) LocalParts
 pub fn formatStyledDate(out: *Writer, c: Format, lang: []const u8, parts: LocalParts, style: DateStyle) Writer.Error!void
-pub fn formatRelative(out: *Writer, lang: []const u8, when_sec: i64, now_sec: i64) Writer.Error!void
+pub fn daysApart(a: i64, b: i64, zone: ?*const Zone) u64
+pub fn formatRelative(out: *Writer, lang: []const u8, when_sec: i64, now_sec: i64, calendar_days: u64) Writer.Error!void
 # src/inertia/root.zig
 pub const flash_cookie_name = "bazig_flash";
 pub const Flash = struct
@@ -1650,6 +1651,7 @@ pub const attribute = values.attribute;
 pub const url = values.url;
 pub const assetUrl = values.assetUrl;
 pub const urlSegment = values.urlSegment;
+pub const rootSegment = values.rootSegment;
 pub const srcset = values.srcset;
 pub const render = @import("http.zig").render;
 pub const renderCompressed = @import("http.zig").renderCompressed;

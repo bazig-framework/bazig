@@ -41,7 +41,7 @@ Here `t` is `std.testing` and `app` the finalized application. Run `zig build te
 zig build -Doptimize=ReleaseSafe -Dtarget=x86_64-linux-musl --prefix out
 ```
 
-ReleaseSafe keeps safety checks, which suits a public service. The result `out/bin/bazig-app` is one static binary with SQLite included. The same command works from Windows.
+ReleaseSafe keeps safety checks, which suits a public service. The result `out/bin/notes` is one static binary with SQLite included. The same command works from Windows.
 
 ## 4. Prepare the host
 
@@ -51,7 +51,7 @@ ReleaseSafe keeps safety checks, which suits a public service. The result `out/b
 sudo useradd --system --home /var/lib/notes --shell /usr/sbin/nologin notes
 sudo install -d -o notes -g notes -m 750 /var/lib/notes
 sudo install -d -m 755 /opt/notes/bin
-sudo install -m 755 out/bin/bazig-app /opt/notes/bin/
+sudo install -m 755 out/bin/notes /opt/notes/bin/
 sudo install -d -m 750 /etc/notes
 sudo install -m 640 -g notes deploy/notes.env.example /etc/notes/notes.env
 sudo cp deploy/notes.service /etc/systemd/system/
@@ -64,7 +64,7 @@ Edit `/etc/notes/notes.env`. Generate a signing key with `openssl rand -base64 3
 ```sh
 set -a; . /etc/notes/notes.env; set +a
 bazig deploy:check
-sudo -u notes sh -c 'set -a; . /etc/notes/notes.env; /opt/notes/bin/bazig-app migrate'
+sudo -u notes sh -c 'set -a; . /etc/notes/notes.env; /opt/notes/bin/notes migrate'
 sudo systemctl daemon-reload && sudo systemctl enable --now notes
 ```
 
@@ -77,8 +77,8 @@ Install Caddy, copy `deploy/Caddyfile` to `/etc/caddy/Caddyfile`, replace the ho
 ## 7. Watch and back up
 
 - Point your load balancer or uptime check at a readiness route ([observability](observability.md#health)), and set `BAZIG_METRICS_ADDR=127.0.0.1:9090` to scrape metrics.
-- Back up the SQLite file with `bazig-app db:backup /var/lib/notes/backups/$(date +%F).sqlite` (the target must not exist) and copy any upload directory beside it. PostgreSQL applications use `pg_dump` and a copy of the storage directory ([deployment](deployment.md#back-up-postgresql)).
-- To update: build, copy the new binary, back up, `bazig-app migrate`, `sudo systemctl restart notes`. Requests in progress finish first.
+- Back up the SQLite file with `notes db:backup /var/lib/notes/backups/$(date +%F).sqlite` (the target must not exist) and copy any upload directory beside it. PostgreSQL applications use `pg_dump` and a copy of the storage directory ([deployment](deployment.md#back-up-postgresql)).
+- To update: build, copy the new binary, back up, `notes migrate`, `sudo systemctl restart notes`. Requests in progress finish first.
 
 ## Where next
 

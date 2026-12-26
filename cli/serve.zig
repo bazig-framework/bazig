@@ -207,9 +207,40 @@ pub fn nextToken(buf: *[32]u8, seed: u32, generation: *u64) []const u8 {
     return std.fmt.bufPrint(buf, "{x}-{d}", .{ seed, generation.* }) catch unreachable;
 }
 
+/// Each build gets an empty install directory. A previous binary may have a different name.
+pub const BuildDirs = struct {
+    paths: [2]?[]u8 = @splat(null),
+    next: u1 = 0,
+
+    fn clear(dirs: *BuildDirs, init: std.process.Init, index: u1) void {
+        const path = dirs.paths[index] orelse return;
+        Io.Dir.cwd().deleteTree(init.io, path) catch |err| std.log.warn("could not remove {s}: {t}", .{ path, err });
+        init.gpa.free(path);
+        dirs.paths[index] = null;
+    }
+
+    pub fn deinit(dirs: *BuildDirs, init: std.process.Init) void {
+        dirs.clear(init, 0);
+        dirs.clear(init, 1);
+    }
+
+    fn fresh(dirs: *BuildDirs, init: std.process.Init) ![]const u8 {
+        dirs.clear(init, dirs.next);
+        const base = prefixes[dirs.next];
+        try Io.Dir.cwd().createDirPath(init.io, base);
+        var id: u64 = undefined;
+        init.io.random(std.mem.asBytes(&id));
+        const path = try std.fmt.allocPrint(init.gpa, "{s}/{x}", .{ base, id });
+        errdefer init.gpa.free(path);
+        try Io.Dir.cwd().createDir(init.io, path, .default_dir);
+        dirs.paths[dirs.next] = path;
+        return path;
+    }
+};
+
 pub fn buildApp(
     init: std.process.Init,
-    index: u1,
+    dirs: *BuildDirs,
     regenerate_client: bool,
     backend_changed: bool,
     done: *Io.Event,
@@ -220,8 +251,9 @@ pub fn buildApp(
         std.debug.print("{s}bazig: configuration error {t}. Check .env and process variables.\n", .{ prefix_label, err });
         return null;
     };
+    const prefix = try dirs.fresh(init);
     const build_term = try runInterruptible(io, .{
-        .argv = &.{ "zig", "build", "--prefix", prefixes[index] },
+        .argv = &.{ "zig", "build", "--prefix", prefix },
         .stdin = .ignore,
     }, done) orelse return null;
     if (!build_term.success()) {
@@ -238,7 +270,12 @@ pub fn buildApp(
             return null;
         }
     }
-    return try findExecutable(init.gpa, io, prefixes[index], prefix_label);
+    const path = findExecutable(init.gpa, io, prefix, prefix_label) catch |err| switch (err) {
+        error.MultipleExecutables, error.FileNotFound => return null,
+        else => return err,
+    };
+    dirs.next ^= 1;
+    return path;
 }
 
 fn findExecutable(gpa: std.mem.Allocator, io: Io, prefix: []const u8, prefix_label: []const u8) ![]u8 {
@@ -249,20 +286,24 @@ fn findExecutable(gpa: std.mem.Allocator, io: Io, prefix: []const u8, prefix_lab
         return err;
     };
     defer bin_dir.close(io);
-    const default_name = "bazig-app" ++ exe_suffix;
-    if (bin_dir.access(io, default_name, .{})) |_| {
-        return std.fmt.allocPrint(gpa, "{s}/{s}", .{ bin_rel, default_name });
-    } else |_| {}
     var chosen: ?[]u8 = null;
     errdefer if (chosen) |c| gpa.free(c);
     var it = bin_dir.iterate();
     while (try it.next(io)) |entry| {
         if (entry.kind != .file or entry.name.len == 0 or entry.name[0] == '.') continue;
-        if (exe_suffix.len > 0 and !std.mem.endsWith(u8, entry.name, exe_suffix)) continue;
-        if (std.mem.endsWith(u8, entry.name, ".pdb")) continue;
-        if (chosen == null) {
-            chosen = try std.fmt.allocPrint(gpa, "{s}/{s}", .{ bin_rel, entry.name });
+        if (exe_suffix.len > 0) {
+            if (!std.ascii.endsWithIgnoreCase(entry.name, exe_suffix)) continue;
+        } else {
+            bin_dir.access(io, entry.name, .{ .execute = true }) catch |err| switch (err) {
+                error.AccessDenied, error.PermissionDenied => continue,
+                else => return err,
+            };
         }
+        if (chosen != null) {
+            std.debug.print("{s}bazig: multiple executables found in {s}\n", .{ prefix_label, bin_rel });
+            return error.MultipleExecutables;
+        }
+        chosen = try std.fmt.allocPrint(gpa, "{s}/{s}", .{ bin_rel, entry.name });
     }
     if (chosen) |path| return path;
     std.debug.print("{s}bazig: no executable found in {s}\n", .{ prefix_label, bin_rel });
@@ -279,6 +320,8 @@ pub fn serve(init: std.process.Init, flags: []const []const u8) !void {
     }
     try Io.Dir.cwd().access(io, "build.zig.zon", .{});
 
+    var dirs: BuildDirs = .{};
+    defer dirs.deinit(init);
     var current: ?Child = null;
     defer stopChild(io, &current, 5000);
     var done: Io.Event = .unset;
@@ -290,14 +333,13 @@ pub fn serve(init: std.process.Init, flags: []const []const u8) !void {
     io.random(std.mem.asBytes(&seed));
     var generation: u64 = 0;
     var last: ?Snapshot = null;
-    var next: u1 = 0;
     std.debug.print("bazig: watching src, database, resources, build files and .env. Press Enter to stop.\n", .{});
     while (!done.isSet()) {
         const snap = try takeSnapshot(init.gpa, io, true);
         if (last == null or last.?.all != snap.all) {
             const backend_changed = last == null or last.?.backend != snap.backend;
             last = snap;
-            if (try buildApp(init, next, regenerate_client, backend_changed, &done, "")) |path| {
+            if (try buildApp(init, &dirs, regenerate_client, backend_changed, &done, "")) |path| {
                 defer init.gpa.free(path);
                 if (done.isSet()) break;
                 var tok_buf: [32]u8 = undefined;
@@ -306,7 +348,6 @@ pub fn serve(init: std.process.Init, flags: []const []const u8) !void {
                 defer env.deinit();
                 stopChild(io, &current, 5000);
                 current = try std.process.spawn(io, .{ .argv = &.{path}, .stdin = .pipe, .environ_map = &env });
-                next ^= 1;
                 if (regenerate_client and backend_changed) last = try takeSnapshot(init.gpa, io, true);
             }
         }

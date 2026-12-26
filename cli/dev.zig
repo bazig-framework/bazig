@@ -262,6 +262,8 @@ pub fn dev(init: std.process.Init, flags: []const []const u8) !void {
     var input = try io.concurrent(serve.watchShutdown, .{ io, &done });
     defer input.cancel(io);
 
+    var dirs: serve.BuildDirs = .{};
+    defer dirs.deinit(init);
     var backend: RunningBackend = .{};
     defer backend.stop(io);
 
@@ -297,7 +299,6 @@ pub fn dev(init: std.process.Init, flags: []const []const u8) !void {
     var seed: u32 = undefined;
     io.random(std.mem.asBytes(&seed));
     var generation: u64 = 0;
-    var next: u1 = 0;
     var pinned_port: ?u16 = null;
     var backend_url_buf: [256]u8 = undefined;
     var backend_url_len: usize = 0;
@@ -310,7 +311,7 @@ pub fn dev(init: std.process.Init, flags: []const []const u8) !void {
         if (last == null or last.?.all != snap.all) {
             const backend_changed = last == null or last.?.backend != snap.backend;
             last = snap;
-            if (try serve.buildApp(init, next, regenerate_client, backend_changed, &done, "[bazig] ")) |path| {
+            if (try serve.buildApp(init, &dirs, regenerate_client, backend_changed, &done, "[bazig] ")) |path| {
                 defer init.gpa.free(path);
                 if (done.isSet()) return;
                 var tok_buf: [32]u8 = undefined;
@@ -328,7 +329,6 @@ pub fn dev(init: std.process.Init, flags: []const []const u8) !void {
                 @memcpy(backend_url_buf[0..ready_url.len], ready_url);
                 backend_url_len = ready_url.len;
                 pinned_port = parseUrlPort(ready_url);
-                next ^= 1;
                 if (regenerate_client and backend_changed) last = try serve.takeSnapshot(init.gpa, io, false);
             }
         }
@@ -397,7 +397,7 @@ pub fn dev(init: std.process.Init, flags: []const []const u8) !void {
         if (last == null or last.?.all != snap.all) {
             const backend_changed = last == null or last.?.backend != snap.backend;
             last = snap;
-            if (try serve.buildApp(init, next, regenerate_client, backend_changed, &done, "[bazig] ")) |path| {
+            if (try serve.buildApp(init, &dirs, regenerate_client, backend_changed, &done, "[bazig] ")) |path| {
                 defer init.gpa.free(path);
                 if (done.isSet() or vite_exited.isSet()) break;
                 var tok_buf: [32]u8 = undefined;
@@ -412,7 +412,6 @@ pub fn dev(init: std.process.Init, flags: []const []const u8) !void {
                 defer env.deinit();
                 try backend.start(io, path, &env, &sink);
                 _ = try backend.waitReady(io, &done);
-                next ^= 1;
                 if (regenerate_client and backend_changed) last = try serve.takeSnapshot(init.gpa, io, false);
             }
         }

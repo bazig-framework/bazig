@@ -220,7 +220,8 @@ pub const Store = struct {
     }
 
     /// Process a password reset and enforce `recovery_floor` via `ctx.deferAfter`, avoiding
-    /// reactor stalls on the Linux `epoll` backend.
+    /// reactor stalls on the Linux `epoll` backend. A failed delivery is logged and still waits for
+    /// `callback`, because answering early would reveal that the account exists.
     pub fn requestPasswordResetDeferred(
         self: Store,
         ctx: *b.Context,
@@ -230,7 +231,10 @@ pub const Store = struct {
         comptime callback: fn (*b.Context, @TypeOf(state)) anyerror!void,
     ) !void {
         const start = std.Io.Timestamp.now(self.io, .awake);
-        try self.recover(email, now);
+        self.recover(email, now) catch |err| {
+            if (err == error.Canceled) return err;
+            std.log.warn("could not process a recovery request: {t}", .{err});
+        };
         try ctx.deferAfter(self.recoveryDelayMs(start), state, callback);
     }
     fn recover(self: Store, email: Str, now: i64) !void {
@@ -278,11 +282,12 @@ pub const Store = struct {
         try self.exec("UPDATE users SET password_hash=? WHERE id=?", &.{ .{ .text = try self.hash(password, &buf) }, .{ .int = uid } });
         try self.revokeSessions(uid);
         try self.revokeTokens(uid);
+        try self.revokeCodes(uid);
         try tx.commit();
     }
 
-    /// Verify `old_password`, set `new_password`, revoke API tokens, and revoke every session
-    /// except `keep_session` (when provided and stateful).
+    /// Verify `old_password`, set `new_password`, revoke API tokens and pending reset and email-change
+    /// codes, and revoke every session except `keep_session` (when provided and stateful).
     pub fn changePassword(self: Store, uid: i64, old_password: Str, new_password: Str, keep_session: ?Session) !void {
         if (old_password.len > 256) return error.InvalidCredentials;
         var current_hash: [256]u8 = undefined;
@@ -314,6 +319,7 @@ pub const Store = struct {
             try self.revokeSessions(uid);
         }
         try self.revokeTokens(uid);
+        try self.revokeCodes(uid);
         try tx.commit();
     }
 
@@ -344,6 +350,7 @@ pub const Store = struct {
     }
 
     /// Confirm an email change token issued by `requestEmailChange`, returning the updated user ID.
+    /// Password reset codes sent to the old address stop working.
     pub fn confirmEmailChange(self: Store, code: Str, now: i64) !i64 {
         if (code.len != 64) return error.InvalidToken;
         const key = digest(code);
@@ -367,6 +374,7 @@ pub const Store = struct {
         try self.exec("DELETE FROM auth_tokens" ++ predicate, &args);
         if (self.conn.changes() != 1) return error.InvalidToken;
         try self.exec("UPDATE users SET email=?, email_verified_at=? WHERE id=?", &.{ .{ .text = email_buf[0..email_len] }, .{ .int = now }, .{ .int = uid } });
+        try self.revokeCodes(uid);
         try tx.commit();
         return uid;
     }
@@ -492,6 +500,10 @@ pub const Store = struct {
     }
     pub fn revokeTokens(self: Store, uid: i64) !void {
         try self.exec("DELETE FROM api_tokens WHERE user_id=?", &.{.{ .int = uid }});
+    }
+    /// Emailed codes that can take over the account. A verification code cannot, so it stays valid.
+    fn revokeCodes(self: Store, uid: i64) !void {
+        try self.exec("DELETE FROM auth_tokens WHERE user_id=? AND purpose<>'verify_email'", &.{.{ .int = uid }});
     }
 };
 

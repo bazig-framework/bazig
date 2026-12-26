@@ -103,10 +103,7 @@ pub fn submit(ctx: *Context) !void {
         return ctx.redirect("/");
     }
     if (eq(path, "/forgot")) {
-        store.requestPasswordReset(email, now) catch {
-            std.log.warn("Could not process a recovery request", .{});
-        };
-        return views.form(ctx, "/reset", &session.csrf);
+        return store.requestPasswordResetDeferred(ctx, email, now, {}, recoverySent);
     }
     if (eq(path, "/reset")) {
         store.resetPassword(code, password, now) catch |err| switch (err) {
@@ -135,6 +132,9 @@ pub fn submit(ctx: *Context) !void {
         try store.revokeToken(uid, id);
     } else if (eq(path, "/tokens/revoke-all")) try store.revokeTokens(uid);
     return ctx.redirect("/");
+}
+fn recoverySent(ctx: *Context, _: void) !void {
+    try ctx.redirect("/reset");
 }
 fn invalid(ctx: *Context, comptime key: Str) !void {
     ctx.status = .unprocessable_entity;

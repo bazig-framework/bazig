@@ -203,8 +203,10 @@ test "register, verify, persistent login, policy, scoped bearer, logout and reco
     defer missing.deinit();
     var forgot = try br.postForm("/forgot", try std.fmt.bufPrint(&buf, form, .{ fresh, "ash@example.org" }));
     defer forgot.deinit();
-    try forgot.expectStatus(.ok);
-    try t.expectEqualStrings(missing.body, forgot.body);
+    for ([_]*bazig.testing.Response{ &missing, &forgot }) |res| {
+        try res.expectStatus(.see_other);
+        try t.expectEqualStrings("/reset", res.header("location").?);
+    }
     var reset = try br.postForm("/reset", try std.fmt.bufPrint(&buf, "_csrf={s}&code={s}&password=apples+and+oranges", .{ fresh, &f.fake.last.?.token }));
     defer reset.deinit();
     try reset.expectStatus(.see_other);

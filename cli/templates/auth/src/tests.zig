@@ -286,3 +286,22 @@ test "attempts are limited per client across sessions and spoofed X-Forwarded-Fo
     defer res.deinit();
     try res.expectStatus(.unprocessable_entity);
 }
+
+test "confirmation links prefill code on GET without consuming the token" {
+    var f: Fixture = undefined;
+    try f.init();
+    defer f.deinit();
+    var br: bazig.testing.Browser = .init(&f.app, t.allocator, t.io);
+    defer br.deinit();
+    const sample = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    var verify = try br.get("/verify?code=" ++ sample);
+    defer verify.deinit();
+    try verify.expectStatus(.ok);
+    try t.expect(contains(verify.body, "name=\"code\" value=\"" ++ sample ++ "\""));
+    try t.expectEqualStrings("no-store", verify.header("cache-control").?);
+    var reset = try br.get("/reset?code=" ++ sample);
+    defer reset.deinit();
+    try reset.expectStatus(.ok);
+    try t.expect(contains(reset.body, "name=\"code\" value=\"" ++ sample ++ "\""));
+    try t.expectEqualStrings("no-store", reset.header("cache-control").?);
+}

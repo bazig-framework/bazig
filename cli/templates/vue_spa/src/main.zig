@@ -5,8 +5,6 @@ const spa = @import("app.zig");
 pub fn main(init: std.process.Init) !void {
     var config = try bazig.Config.load(init);
     config.access_log = bazig.RequestLog.stderr;
-    config.reuse_address = @import("builtin").os.tag == .linux and
-        std.mem.eql(u8, init.environ_map.get("BAZIG_DEV_RELOAD") orelse "", "1");
     var app = try bazig.Application.init(init.gpa, config);
     defer app.deinit();
 

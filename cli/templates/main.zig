@@ -5,9 +5,6 @@ const routes = @import("routes.zig");
 pub fn main(init: std.process.Init) !void {
     var config = try bazig.Config.load(init);
     config.access_log = bazig.RequestLog.stderr;
-    // Rebind the development port after Linux enters TCP TIME_WAIT.
-    config.reuse_address = @import("builtin").os.tag == .linux and
-        std.mem.eql(u8, init.environ_map.get("BAZIG_DEV_RELOAD") orelse "", "1");
     var app = try bazig.Application.init(init.gpa, config);
     defer app.deinit();
     try routes.register(&app);

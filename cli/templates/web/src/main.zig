@@ -10,9 +10,6 @@ pub fn main(init: std.process.Init) !void {
     defer env.deinit();
     var config = try bazig.Config.fromEnv(&env);
     config.access_log = bazig.RequestLog.stderr;
-    // Rebind the development port after Linux enters TCP TIME_WAIT.
-    config.reuse_address = @import("builtin").os.tag == .linux and
-        std.mem.eql(u8, env.get("BAZIG_DEV_RELOAD") orelse "", "1");
     const path = env.get("DB_DATABASE") orelse "storage/app.sqlite";
 
     var buffer: [1024]u8 = undefined;

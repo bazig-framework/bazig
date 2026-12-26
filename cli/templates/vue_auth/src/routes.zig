@@ -70,6 +70,10 @@ fn bootstrap(ctx: *Context) !void {
     try ctx.json(.{ .csrf = @as(Str, &session.csrf), .user_id = session.user_id, .verified = verified, .tokens = ids[0..count] });
 }
 
+fn recoverySent(ctx: *Context, _: void) !void {
+    try ctx.json(.{});
+}
+
 pub fn submit(ctx: *Context) !void {
     const app = try account(ctx);
     const form = try ctx.form() orelse return;
@@ -127,10 +131,7 @@ pub fn submit(ctx: *Context) !void {
         return ctx.json(.{});
     }
     if (eq(path, "/forgot")) {
-        store.requestPasswordReset(email, now) catch {
-            std.log.warn("Could not process a recovery request", .{});
-        };
-        return ctx.json(.{});
+        return store.requestPasswordResetDeferred(ctx, email, now, {}, recoverySent);
     }
     if (eq(path, "/reset")) {
         store.resetPassword(code, password, now) catch |err| switch (err) {

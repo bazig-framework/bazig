@@ -537,6 +537,71 @@ test "registerInTx, changePassword, email change, session list and deleteUser" {
     try t.expect(try store.find(&s1.token, 32) == null);
 }
 
+test "a new password or address revokes emailed takeover codes" {
+    var raw = try sqlite.Connection.open(":memory:", .{});
+    defer raw.close();
+    var buf: [1024]u8 = undefined;
+    var out: std.Io.Writer = .fixed(&buf);
+    try db.migrate(raw.db(), t.allocator, &.{ auth.schema, auth.schema_v2 }, .up, &out);
+    var fake: auth.FakeNotifier = .{};
+    const store = auth.Store{ .conn = raw.db(), .io = t.io, .gpa = t.allocator, .notifier = fake.notifier(), .recovery_floor = .zero };
+    const uid = try store.register("River", addr, pw, 10);
+    const verify = fake.last.?.token;
+
+    try store.requestEmailChange(uid, "thief@example.org", 20);
+    var code = fake.last.?.token;
+    try store.changePassword(uid, pw, "brand new secret", null);
+    try t.expectError(error.InvalidToken, store.confirmEmailChange(&code, 21));
+
+    try store.requestEmailChange(uid, "thief@example.org", 22);
+    code = fake.last.?.token;
+    try store.requestPasswordReset(addr, 23);
+    try store.resetPassword(&fake.last.?.token, "another new secret", 24);
+    try t.expectError(error.InvalidToken, store.confirmEmailChange(&code, 25));
+    try store.verifyEmail(&verify, 26);
+
+    try store.requestPasswordReset(addr, 27);
+    code = fake.last.?.token;
+    try store.requestEmailChange(uid, "new@example.org", 28);
+    _ = try store.confirmEmailChange(&fake.last.?.token, 29);
+    try t.expectError(error.InvalidToken, store.resetPassword(&code, "thief's password", 30));
+}
+
+test "deferred recovery hides a failed delivery behind the same delay and reply" {
+    var raw = try sqlite.Connection.open(":memory:", .{});
+    defer raw.close();
+    var buf: [512]u8 = undefined;
+    var out: std.Io.Writer = .fixed(&buf);
+    try db.migrate(raw.db(), t.allocator, &.{auth.schema}, .up, &out);
+    var fake: auth.FakeNotifier = .{};
+    const floor: std.Io.Duration = .fromMilliseconds(100);
+    var store = auth.Store{ .conn = raw.db(), .io = t.io, .gpa = t.allocator, .notifier = fake.notifier(), .recovery_floor = floor };
+    _ = try store.register("River", addr, pw, 10);
+    const Routes = struct {
+        fn refuse(_: *anyopaque, _: auth.Message) !void {
+            return error.MailServerDown;
+        }
+        fn done(ctx: *b.Context, _: void) !void {
+            try ctx.text("sent");
+        }
+        fn forgot(ctx: *b.Context) !void {
+            try (try ctx.service(auth.Store)).requestPasswordResetDeferred(ctx, addr, 20, {}, done);
+        }
+    };
+    store.notifier = .{ .ptr = &fake, .sendFn = Routes.refuse };
+    var app = try b.Application.init(t.allocator, .{});
+    defer app.deinit();
+    try app.provide(&store);
+    try app.get("/forgot", Routes.forgot);
+    app.finalize();
+    const start = std.Io.Timestamp.now(t.io, .awake);
+    var res = try b.testing.Client.init(&app, t.allocator, t.io).get("/forgot");
+    defer res.deinit();
+    try res.expectStatus(.ok);
+    try res.expectBody("sent");
+    try t.expect(start.untilNow(t.io, .awake).nanoseconds >= floor.nanoseconds);
+}
+
 test "crafted keys cannot share a victim's limiter bucket (SR-9)" {
     // Wyhash zeroes its state when each 16-byte lane opens with its public secret, whatever the
     // seed, so these keys collided under any fixed or random Wyhash seed.

@@ -55,7 +55,7 @@ pub const Resolver = struct {
 
 /// Keep directories and configuration alive for all requests. Embedded inputs
 /// and their bytes must stay alive and immutable from registration until shutdown.
-/// Filesystem reads use the supplied thread-safe allocator for one bounded file.
+/// Filesystem reads use the supplied thread-safe allocator for one bounded file and its compressed copy.
 pub const Mount = struct {
     pub const Source = union(enum) {
         embedded: []const Input,
@@ -128,18 +128,20 @@ pub const Mount = struct {
         }
         if (!Manifest.matches(name, path, bytes)) return error.AssetMismatch;
         const hex = digestHex(bytes);
-        return sendPossiblyCompressed(ctx, bytes, content_type, cache, &hex);
+        const gpa = if (m.source == .directory) m.source.directory.allocator else std.heap.page_allocator;
+        return sendPossiblyCompressed(gpa, ctx, bytes, content_type, cache, &hex);
     }
 };
 
-pub fn sendPossiblyCompressed(ctx: *bazig.Context, bytes: Bytes, content_type: Bytes, cache: Bytes, hex: *const [64]u8) !void { // internal
+/// `gpa` briefly holds the compressed copy of a large file, which request memory is too small for.
+pub fn sendPossiblyCompressed(gpa: std.mem.Allocator, ctx: *bazig.Context, bytes: Bytes, content_type: Bytes, cache: Bytes, hex: *const [64]u8) !void { // internal
     const paths = @import("paths.zig");
     const want = bytes.len >= 256 and paths.compressible(content_type);
     if (want) {
         const enc = bazig.compress.negotiateHead(ctx.head);
         if (enc != .none) {
-            if (bazig.compress.encode(ctx.allocator(), enc, bytes)) |res| {
-                defer res.deinit(ctx.allocator());
+            if (bazig.compress.encode(gpa, enc, bytes)) |res| {
+                defer res.deinit(gpa);
                 if (res.encoding != .none and res.bytes.len < bytes.len) {
                     const ce: Bytes = if (res.encoding == .br) "br" else "gzip";
                     var tag_buf: [74]u8 = undefined;

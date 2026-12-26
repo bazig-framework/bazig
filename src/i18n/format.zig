@@ -48,7 +48,7 @@ pub const Formatted = struct {
         date: struct { year: u16, month: u8, day: u8 },
         styled_date: struct { lang: []const u8, parts: dates.LocalParts, style: DateStyle },
         time: struct { hour: u8, minute: u8 },
-        relative: struct { lang: []const u8, when: i64, now: i64 },
+        relative: struct { lang: []const u8, when: i64, now: i64, days: u64 },
     },
 
     pub fn format(f: Formatted, out: *Writer) Writer.Error!void {
@@ -73,7 +73,7 @@ pub const Formatted = struct {
                 const h = if (t.hour % 12 == 0) 12 else t.hour % 12;
                 try out.print("{d}:{d:0>2}{s}{s}", .{ h, t.minute, nbsp, if (t.hour < 12) "AM" else "PM" });
             } else try out.print("{d:0>2}:{d:0>2}", .{ t.hour, t.minute }),
-            .relative => |r| try dates.formatRelative(out, r.lang, r.when, r.now),
+            .relative => |r| try dates.formatRelative(out, r.lang, r.when, r.now, r.days),
         }
     }
 

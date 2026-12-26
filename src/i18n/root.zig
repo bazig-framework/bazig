@@ -291,12 +291,14 @@ pub fn Translator(comptime catalog: Catalog) type {
             return self.time(l, parts.hour, parts.minute);
         }
 
-        /// Format relative time between `when_sec` and `now_sec` in the reader's language.
+        /// Format relative time between `when_sec` and `now_sec` in the reader's language. From 24 hours
+        /// on it counts calendar days in `self.zone` (or UTC).
         pub fn ago(self: *const Self, l: Locale, when_sec: i64, now_sec: i64) Formatted {
             return .{ .conventions = self.conventions(l), .value = .{ .relative = .{
                 .lang = tags.language(l.tag()),
                 .when = when_sec,
                 .now = now_sec,
+                .days = dates.daysApart(when_sec, now_sec, self.zone),
             } } };
         }
 

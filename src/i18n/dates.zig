@@ -309,7 +309,15 @@ pub fn formatStyledDate(out: *Writer, c: Format, lang: []const u8, parts: LocalP
     try out.print("{s} {d}, {d}", .{ month, parts.day, parts.year });
 }
 
-pub fn formatRelative(out: *Writer, lang: []const u8, when_sec: i64, now_sec: i64) Writer.Error!void {
+/// Calendar days between two instants in `zone` (or UTC), so 47 hours can be two days ago.
+pub fn daysApart(a: i64, b: i64, zone: ?*const Zone) u64 {
+    const day_a = @divFloor(a + if (zone) |z| z.offsetAt(a) else 0, 86400);
+    const day_b = @divFloor(b + if (zone) |z| z.offsetAt(b) else 0, 86400);
+    return @abs(day_a - day_b);
+}
+
+/// `calendar_days` is used once the instants are at least 24 hours apart.
+pub fn formatRelative(out: *Writer, lang: []const u8, when_sec: i64, now_sec: i64, calendar_days: u64) Writer.Error!void {
     const n = namesFor(lang);
     const diff = now_sec - when_sec;
     const future = diff < 0;
@@ -320,16 +328,15 @@ pub fn formatRelative(out: *Writer, lang: []const u8, when_sec: i64, now_sec: i6
     const prefix = if (future) n.future_prefix else n.past_prefix;
     const suffix = if (future) n.future_suffix else n.past_suffix;
 
-    if (secs < 3600) {
-        const mins = @max(@as(u64, 1), (secs + 30) / 60);
+    const mins = (secs + 30) / 60;
+    if (mins < 60) {
         return out.print("{s}{d}{s}{s}{s}", .{ prefix, mins, sep, n.min, suffix });
     }
     if (secs < 86400) {
-        const hours = @max(@as(u64, 1), (secs + 1800) / 3600);
-        if (hours >= 24) return out.writeAll(if (future) n.tomorrow else n.yesterday);
+        const hours = @min(23, (secs + 1800) / 3600);
         return out.print("{s}{d}{s}{s}{s}", .{ prefix, hours, sep, n.hour, suffix });
     }
-    const days = secs / 86400;
+    const days = @max(1, calendar_days);
     if (days == 1) return out.writeAll(if (future) n.tomorrow else n.yesterday);
     if (days < 7) {
         return out.print("{s}{d}{s}{s}{s}", .{ prefix, days, sep, if (days == 1) n.day_one else n.day_many, suffix });

@@ -112,6 +112,17 @@ test "localized dates, timezones and relative time format in the reader's langua
     try expectFormat("yesterday", lang.ago(en, ts - 86400, ts));
     try expectFormat("3 days ago", lang.ago(en, ts - 3 * 86400, ts));
     try expectFormat("in 2 h", lang.ago(en, ts + 7200, ts));
+    try expectFormat("59 min ago", lang.ago(en, ts - 3569, ts));
+    try expectFormat("1 h ago", lang.ago(en, ts - 3570, ts));
+    try expectFormat("23 h ago", lang.ago(en, ts - 86399, ts));
+    // From a day on, calendar days in the zone count: 47 hours before Sunday 15:04 is Friday 16:04,
+    // and 33 hours before is Saturday 06:04.
+    try expectFormat("2 days ago", lang.ago(en, ts - 47 * 3600, ts));
+    try expectFormat("in 2 days", lang.ago(en, ts + 47 * 3600, ts));
+    try expectFormat("yesterday", lang.ago(en, ts - 33 * 3600, ts));
+    // 38 hours before is Saturday 01:04 in Toronto; 40 hours is Friday 23:04, though Saturday in UTC.
+    try expectFormat("yesterday", lang.ago(en, ts - 38 * 3600, ts));
+    try expectFormat("2 days ago", lang.ago(en, ts - 40 * 3600, ts));
 
     try expectFormat("à l'instant", tb.ago(ts - 10, ts));
     try expectFormat("il y a 5 min", tb.ago(ts - 300, ts));

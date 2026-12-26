@@ -51,7 +51,7 @@ try app.provide(&state);
 try state.public.register(&app, State.handle);
 ```
 
-`register` adds one `GET` route for each manifest entry and nothing else. `manifest.json`, source files and other paths stay unreachable. Every entry needs a known MIME type (`assets.mime`). Call it during startup and discard the application if it fails. Use `.embedded = &inputs` to serve bytes compiled into the binary instead.
+`register` adds one `GET` route for each manifest entry and nothing else. `manifest.json`, source files and other paths stay unreachable. Every entry needs a known MIME type (`assets.mime`). Call it during startup and discard the application if it fails. With `.embedded = &inputs`, registration checks the bytes against any cached ETags and returns `error.AssetMismatch` on a mismatch. Keep the inputs and their bytes immutable until shutdown.
 
 Each response sends the MIME type, an ETag, `X-Content-Type-Options: nosniff` and a cache policy. Fingerprinted files use `public, max-age=31536000, immutable`. Ordinary files use `no-cache`. Both policies can be changed on the mount. A matching `If-None-Match` returns 304 without a body. `HEAD` is supported.
 

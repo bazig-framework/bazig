@@ -1056,11 +1056,18 @@ test "a deferred callback can read headers and compress without a request head" 
 }
 
 test "default config uses epoll on Linux, rebinds cleanly on restart, and refuses concurrent port sharing" {
-    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
     const cfg: b.Config = .{};
+    try t.expect(!cfg.reuse_port);
+    if (@import("builtin").os.tag != .linux) {
+        try t.expect(!cfg.reuse_address);
+        if (@import("builtin").os.tag != .windows and @hasDecl(std.posix.SO, "REUSEPORT")) {
+            try t.expectError(error.OptionUnsupported, (b.Config{ .reuse_address = true }).validate());
+            try (b.Config{ .reuse_address = true, .reuse_port = true }).validate();
+        }
+        return;
+    }
     try t.expect(cfg.epoll_connections > 0);
     try t.expect(cfg.reuse_address);
-    try t.expect(!cfg.reuse_port);
 
     var app = try b.Application.init(t.allocator, .{ .address = loopback, .workers = 2 });
     defer app.deinit();
@@ -1122,19 +1129,36 @@ test "threaded backend closes keep-alive when all workers are busy instead of st
     });
     defer app.deinit();
     try app.get("/", hello);
+    try app.route(.POST, "/", hello);
     app.finalize();
     const server = try b.Server.start(&app, io);
     defer server.deinit();
 
-    const c1 = try server.address().connect(io, .{ .mode = .stream });
-    defer c1.close(io);
-    try send(c1, "GET / HTTP/1.1\r\nHost: t\r\n\r\n");
-    try expectHello(c1);
+    const post = "POST / HTTP/1.1\r\nHost: t\r\nContent-Length: 3\r\n\r\nabc";
+    const get = "GET / HTTP/1.1\r\nHost: t\r\n\r\n";
+    const chunked = "POST / HTTP/1.1\r\nHost: t\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n0\r\n\r\n";
+    for ([_]struct { []const u8, bool }{ .{ get, false }, .{ post, false }, .{ chunked, false }, .{ post ++ get, true } }) |case| {
+        const data, const pipelined = case;
+        const c1 = try server.address().connect(io, .{ .mode = .stream });
+        defer c1.close(io);
+        try send(c1, data);
+        var buf: [1024]u8 = undefined;
+        var in = c1.reader(io, &buf);
+        if (pipelined) {
+            const first = try readReply(&in.interface);
+            defer t.allocator.free(first);
+            try t.expect(std.mem.find(u8, first, "connection: close") == null);
+        }
+        const last = try readReply(&in.interface);
+        defer t.allocator.free(last);
+        try t.expect(std.mem.endsWith(u8, last, "hello"));
+        try t.expect(std.mem.find(u8, last, "connection: close") != null);
 
-    const start = std.Io.Timestamp.now(io, .awake);
-    const c2 = try server.address().connect(io, .{ .mode = .stream });
-    defer c2.close(io);
-    try send(c2, "GET / HTTP/1.1\r\nHost: t\r\nConnection: close\r\n\r\n");
-    try expectHello(c2);
-    try t.expect(start.untilNow(io, .awake).toMilliseconds() < 1000);
+        const start = std.Io.Timestamp.now(io, .awake);
+        const c2 = try server.address().connect(io, .{ .mode = .stream });
+        defer c2.close(io);
+        try send(c2, "GET / HTTP/1.1\r\nHost: t\r\nConnection: close\r\n\r\n");
+        try expectHello(c2);
+        try t.expect(start.untilNow(io, .awake).toMilliseconds() < 1000);
+    }
 }

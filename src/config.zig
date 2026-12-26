@@ -3,17 +3,15 @@ const builtin = @import("builtin");
 const Config = @This();
 
 const is_linux = builtin.os.tag == .linux;
-const is_posix = builtin.os.tag != .windows and builtin.os.tag != .wasi;
 
 address: std.Io.net.IpAddress = .{ .ip4 = .loopback(8000) },
 workers: u16 = 8,
 /// Linux only. Defaults to 4096 on Linux and 0 elsewhere; zero keeps one connection per worker,
 /// otherwise must be in `workers .. 1 << 20`.
 epoll_connections: u32 = if (is_linux) 4096 else 0,
-/// Set `SO_REUSEADDR` on listeners. Defaults to true on POSIX so clean restarts rebind while old
-/// sockets leave TIME_WAIT; false on Windows where `SO_REUSEADDR` permits port hijacking.
-reuse_address: bool = is_posix,
-/// Set `SO_REUSEPORT` on POSIX listeners so multiple processes or epoll workers can share a port.
+/// Linux enables `SO_REUSEADDR` for immediate restarts. Other targets default to exclusive binding.
+reuse_address: bool = is_linux,
+/// Share a listener port. On POSIX outside Linux, Zig sets both reuse flags together where supported.
 reuse_port: bool = false,
 header_bytes: usize = 8192,
 body_bytes: usize = 64 * 1024,
@@ -145,6 +143,10 @@ pub fn fromEnv(env: *const std.process.Environ.Map) !Config {
 
 pub fn validate(cfg: Config) !void {
     if (cfg.workers == 0 or cfg.workers > 1024) return error.InvalidWorkerCount;
+    if (!is_linux) {
+        const paired = builtin.os.tag != .windows and builtin.os.tag != .wasi and @hasDecl(std.posix.SO, "REUSEPORT");
+        if (cfg.reuse_port != (paired and cfg.reuse_address)) return error.OptionUnsupported;
+    }
     if (cfg.epoll_connections != 0) {
         if (@import("builtin").os.tag != .linux) return error.EpollUnavailable;
         if (cfg.epoll_connections < cfg.workers or cfg.epoll_connections > 1 << 20) return error.InvalidConnectionLimit;

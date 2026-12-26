@@ -14,8 +14,9 @@ pub const metrics = @import("metrics.zig");
 pub const keys = @import("keys.zig");
 pub const testing = @import("testing.zig");
 pub const RequestLog = Config.RequestLog;
-pub const Form = @import("forms.zig").Form;
-pub const FormResult = @import("forms.zig").FormResult;
+pub const forms = @import("forms.zig");
+pub const Form = forms.Form;
+pub const FormResult = forms.FormResult;
 pub const Problem = @import("validation.zig").Problem;
 pub const validation = @import("validation.zig");
 pub const contract = @import("contract.zig");
@@ -25,11 +26,13 @@ pub const html = @import("html.zig");
 pub const shutdown = @import("shutdown.zig");
 pub const multipart = @import("multipart.zig");
 pub const Upload = multipart.Upload;
+pub const compress = @import("compress.zig");
 # src/config.zig
 address: std.Io.net.IpAddress = .{ .ip4 = .loopback(8000) },
 workers: u16 = 8,
-epoll_connections: u32 = 0,
-reuse_address: bool = false,
+epoll_connections: u32 = if (is_linux) 4096 else 0,
+reuse_address: bool = is_posix,
+reuse_port: bool = false,
 header_bytes: usize = 8192,
 body_bytes: usize = 64 * 1024,
 scratch_bytes: usize = 32 * 1024,
@@ -95,6 +98,7 @@ pub const Options = struct
 pub const Limits = struct
 pub const Options = struct
 pub const Upload = struct
+    pub fn discard(upload: *Upload, io: Io) void
 pub const File = struct
     pub fn head(file: *const File, io: Io, buffer: []u8) ![]u8
     pub fn keep(file: *File, io: Io, dir: Io.Dir, name: []const u8) !void
@@ -143,6 +147,7 @@ pub fn header(ctx: *const Context, name: []const u8) ?[]const u8
 pub fn clientAddress(ctx: *const Context) ?std.Io.net.IpAddress
 pub fn allocator(ctx: *const Context) std.mem.Allocator
 pub fn validateJson(ctx: *Context, comptime T: type) !?T
+pub fn refuse(ctx: *Context, status: std.http.Status, fallback: []const u8) !void
 pub fn form(ctx: *Context) !?forms.Form
 pub fn queryParams(ctx: *Context) !?forms.Form
 pub fn sendFile(ctx: *Context, dir: std.Io.Dir, sub_path: []const u8, content_type: []const u8, cache_control: []const u8) !bool
@@ -181,6 +186,7 @@ pub const Response = struct
     pub fn beginEvents(res: *Response) !void
     pub fn send(res: *Response, status: http.Status, bytes: []const u8) !void
     pub fn sendAsset(res: *Response, bytes: []const u8, mime: []const u8, cache: []const u8, etag: []const u8) !void
+    pub fn sendAssetEncoded(
     pub fn sendFile(res: *Response, io: std.Io, status: http.Status, file: std.Io.File, size: u64, kind: []const u8, cache: []const u8) !void
     pub fn sendAs(res: *Response, status: http.Status, bytes: []const u8, kind: []const u8, location: ?[]const u8) !void
     pub fn sendWithHeaders(
@@ -228,11 +234,13 @@ pub const sweep = @import("sweep.zig").sweep;
 pub const SweepOptions = @import("sweep.zig").SweepOptions;
 pub const Fault = @import("sweep.zig").Fault;
 pub const Faults = @import("sweep.zig").Faults;
+pub const UploadFile = struct
 pub const Client = struct
     pub fn init(app: *const Application, gpa: std.mem.Allocator, io: std.Io) Client
     pub fn get(client: Client, path: []const u8) !Response
     pub fn postForm(client: Client, path: []const u8, body: []const u8) !Response
     pub fn postJson(client: Client, path: []const u8, body: []const u8) !Response
+    pub fn upload(client: Client, path: []const u8, fields: []const forms.Field, files: []const UploadFile) !Response
     pub fn request(client: Client, method: std.http.Method, path: []const u8, payload: []const u8, headers: []const std.http.Header) !Response
     pub fn raw(client: Client, method: std.http.Method, bytes: []const u8) !Response
 pub const Browser = struct
@@ -240,6 +248,7 @@ pub const Browser = struct
     pub fn deinit(browser: *Browser) void
     pub fn get(browser: *Browser, path: []const u8) !Response
     pub fn postForm(browser: *Browser, path: []const u8, body: []const u8) !Response
+    pub fn upload(browser: *Browser, path: []const u8, fields: []const forms.Field, files: []const UploadFile) !Response
     pub fn request(browser: *Browser, method: std.http.Method, path: []const u8, payload: []const u8, headers: []const std.http.Header) !Response
 pub const Response = struct
     pub fn deinit(res: *Response) void
@@ -257,6 +266,9 @@ pub const max_fields = 64;
 pub const Field = struct { key: []const u8, value: []const u8 };
 pub const Form = struct
     pub fn get(form: Form, key: []const u8) ?[]const u8
+    pub const Values = struct
+        pub fn next(it: *Values) ?[]const u8
+    pub fn all(form: Form, key: []const u8) Values
     pub fn decode(form: Form, comptime T: type) FormResult(T)
 pub fn FormResult(comptime T: type) type
 pub fn parse(gpa: std.mem.Allocator, body: []const u8) !Form
@@ -304,6 +316,14 @@ pub fn sanitize(out: *Writer, text: ?*Writer, input: []const u8) Writer.Error!vo
 # src/shutdown.zig
 pub const Options = struct
 pub fn wait(io: Io, options: Options) !void
+# src/compress.zig
+pub const brotli_enabled = @import("build_options").brotli;
+pub const Encoding = enum { none, gzip, br };
+pub fn negotiate(accept_encoding: ?[]const u8) Encoding
+pub fn negotiateHead(head: []const u8) Encoding
+pub const Result = struct
+    pub fn deinit(self: Result, gpa: std.mem.Allocator) void
+pub fn encode(gpa: std.mem.Allocator, enc: Encoding, input: []const u8) !Result
 # src/assets/root.zig
 pub const valid = @import("paths.zig").valid;
 pub const mime = @import("paths.zig").mime;
@@ -327,10 +347,11 @@ pub const Mount = struct
 # src/assets/paths.zig
 pub fn valid(path: []const u8) bool
 pub fn mime(name: []const u8) ?[]const u8
+pub fn compressible(content_type: []const u8) bool
 # src/assets/manifest.zig
 pub const Input = struct { name: Bytes, bytes: Bytes, fingerprint: bool = true };
 pub const Manifest = struct
-    pub const Entry = struct { name: Bytes, path: Bytes };
+    pub const Entry = struct
     pub const max_entries = 4096;
     pub const max_bytes = 16 * 1024 * 1024;
     pub fn init(gpa: Allocator, inputs: []const Input) !Manifest
@@ -369,6 +390,7 @@ pub fn read(gpa: std.mem.Allocator, io: Io, root: Io.Dir, name: []const u8, max_
 pub fn build(gpa: std.mem.Allocator, io: Io, source: Io.Dir, dest: Io.Dir, names: []const []const u8, max_bytes: usize) !Manifest
 # src/auth/root.zig
 pub const schema = @import("schema.zig").schema;
+pub const schema_v2 = @import("schema.zig").schema_v2;
 pub const rbac = @import("rbac.zig");
 pub const Notifier = notify.Notifier;
 pub const Purpose = notify.Purpose;
@@ -378,22 +400,35 @@ pub const LogNotifier = notify.LogNotifier;
 pub const RateLimiter = @import("limiter.zig").RateLimiter;
 pub const lifetime = 7200;
 pub const persistent = 30 * 86400;
+pub const renew_interval = 86400;
 pub const Session = struct
     pub fn matches(self: Session, value: Str) bool
+pub const SessionInfo = struct
+pub const Registered = struct
 pub const Issued = struct { token: Code, session: Session };
 pub const Credential = struct
     pub fn value(self: *const Credential) Str
 pub const Access = struct
     pub fn can(self: *const Access, scope: Str) bool
 pub const Store = struct
-    pub fn register(self: Store, name: Str, email: Str, password: Str, now: i64) !i64
+    pub fn registerInTx(self: Store, name: Str, email: Str, password: Str, now: i64) !Registered
             pub const table = "users";
+    pub fn register(self: Store, name: Str, email: Str, password: Str, now: i64) !i64
     pub fn authenticate(self: Store, email: Str, password: Str) !i64
     pub fn isEmailVerified(self: Store, uid: i64) !bool
     pub fn resendVerification(self: Store, uid: i64, now: i64) !void
     pub fn requestPasswordReset(self: Store, email: Str, now: i64) !void
+    pub fn startPasswordReset(self: Store, email: Str, now: i64) !void
+    pub fn recoveryDelayMs(self: Store, start: std.Io.Timestamp) u32
+    pub fn requestPasswordResetDeferred(
     pub fn verifyEmail(self: Store, code: Str, now: i64) !void
     pub fn resetPassword(self: Store, code: Str, password: Str, now: i64) !void
+    pub fn changePassword(self: Store, uid: i64, old_password: Str, new_password: Str, keep_session: ?Session) !void
+    pub fn requestEmailChange(self: Store, uid: i64, new_email: Str, now: i64) !void
+    pub fn confirmEmailChange(self: Store, code: Str, now: i64) !i64
+    pub fn deleteUser(self: Store, uid: i64) !bool
+    pub fn sessions(self: Store, uid: i64, gpa: std.mem.Allocator, now: i64, current_session: ?Session) ![]SessionInfo
+    pub fn revokeSession(self: Store, uid: i64, id: i64) !bool
     pub fn issue(self: Store, previous: ?Session, uid: ?i64, remember: bool, now: i64) !Issued
     pub fn find(self: Store, token: Str, now: i64) !?Session
     pub fn renew(self: Store, session: Session, now: i64) !void
@@ -418,6 +453,7 @@ pub const Browser = struct
     pub fn verifyCsrf(ctx: *b.Context, session: Session, form: ?b.Form) !bool
 # src/auth/schema.zig
 pub const schema: db.Migration = .{ .id = "0001_identity", .kind = .{ .schema = .{ .up = up, .down = down } } };
+pub const schema_v2: db.Migration = .{ .id = "0002_identity_email_change", .kind = .{ .schema = .{ .up = upV2, .down = downV2 } } };
 pub fn foreign(name: []const u8, table: []const u8, nullable: bool) db.Column
 # src/auth/rbac.zig
 pub const schema: db.Migration = .{ .id = "0002_roles", .kind = .{ .schema = .{ .up = up, .down = down } } };
@@ -552,6 +588,8 @@ pub const Conn = struct
     pub const VTable = struct
     pub fn query(conn: Conn, sql: []const u8, params: []const Value) Error!Rows
     pub fn exec(conn: Conn, sql: []const u8, params: []const Value) Error!void
+    pub fn ping(conn: Conn) Error!void
+    pub fn all(conn: Conn, comptime T: type, alloc: std.mem.Allocator, sql: []const u8, args: anytype) Error!mapper.List(T)
     pub fn script(conn: Conn, sql: []const u8) Error!void
     pub fn begin(conn: Conn) Error!Transaction
     pub fn savepoint(conn: Conn, name: []const u8) Error!Savepoint
@@ -578,6 +616,7 @@ pub const Dialect = enum
 pub const Options = struct
 pub fn Pool(comptime Driver: type) type
         pub fn init(gpa: std.mem.Allocator, io: Io, config: Driver.Config, options: Options) !Self
+        pub fn ping(pool: *Self) !void
         pub fn deinit(pool: *Self) void
         pub fn acquire(pool: *Self) !Driver.Connection
         pub fn release(pool: *Self, conn: Driver.Connection) void
@@ -788,6 +827,8 @@ pub const tags = @import("tags.zig");
 pub const plural = @import("plural.zig");
 pub const Format = @import("format.zig").Format;
 pub const Formatted = @import("format.zig").Formatted;
+pub const DateStyle = @import("dates.zig").DateStyle;
+pub const Zone = @import("dates.zig").Zone;
 pub const Form = struct { exact: ?u64 = null, category: plural.Category = .other, text: []const u8 };
 pub const Entry = union(enum) { none, text: []const u8, plural: []const Form };
 pub const Catalog = struct
@@ -817,6 +858,9 @@ pub fn Translator(comptime catalog: Catalog) type
         pub fn currency(self: *const Self, l: Locale, minor: i64, code: *const [3]u8) Formatted
         pub fn date(self: *const Self, l: Locale, year: u16, month: u8, day: u8) Formatted
         pub fn time(self: *const Self, l: Locale, hour: u8, minute: u8) Formatted
+        pub fn dateStyle(self: *const Self, l: Locale, unix_sec: i64, style: DateStyle) Formatted
+        pub fn timeAt(self: *const Self, l: Locale, unix_sec: i64) Formatted
+        pub fn ago(self: *const Self, l: Locale, when_sec: i64, now_sec: i64) Formatted
         pub fn bind(self: *const Self, l: Locale) Bound
         pub const Bound = struct
             pub fn text(b: Bound, comptime key: []const u8) Message
@@ -826,6 +870,9 @@ pub fn Translator(comptime catalog: Catalog) type
             pub fn dir(b: Bound) []const u8
             pub fn number(b: Bound, v: anytype, decimals: u8) Formatted
             pub fn currency(b: Bound, minor: anytype, code: *const [3]u8) Formatted
+            pub fn date(b: Bound, unix_sec: i64, style: DateStyle) Formatted
+            pub fn time(b: Bound, unix_sec: i64) Formatted
+            pub fn ago(b: Bound, when_sec: i64, now_sec: i64) Formatted
         pub fn problem(self: *const Self, l: Locale, comptime T: type, p: bazig.Problem) Message
         pub fn describe(self: *const Self, l: Locale, field: []const u8, code: []const u8, limit: Limits) Message
         pub fn read(self: *const Self, ctx: *bazig.Context, l: Locale, comptime T: type) !?T
@@ -848,11 +895,19 @@ pub const Category = enum { zero, one, two, few, many, other };
 pub const Rule = *const fn (n: u64) Category;
 pub fn rule(lang: []const u8) Rule
 # src/i18n/format.zig
+pub const DateStyle = dates.DateStyle;
 pub const Format = struct
 pub const builtin = [_]struct { []const u8, Format }
 pub const Formatted = struct
     pub fn format(f: Formatted, out: *Writer) Writer.Error!void
     pub fn writeEscaped(f: Formatted, out: *Writer) Writer.Error!void
+# src/i18n/dates.zig
+pub const Zone = time.Zone;
+pub const DateStyle = enum { short, medium, long, full };
+pub const LocalParts = struct
+pub fn localParts(unix_sec: i64, zone: ?*const Zone) LocalParts
+pub fn formatStyledDate(out: *Writer, c: Format, lang: []const u8, parts: LocalParts, style: DateStyle) Writer.Error!void
+pub fn formatRelative(out: *Writer, lang: []const u8, when_sec: i64, now_sec: i64) Writer.Error!void
 # src/inertia/root.zig
 pub const flash_cookie_name = "bazig_flash";
 pub const Flash = struct
@@ -970,8 +1025,10 @@ pub const Delivery = struct
 pub const Channel = struct
     pub fn of(name: Bytes, comptime T: type, self: *T) Channel
 pub const Dispatcher = struct
+    pub fn state(d: *const Dispatcher, comptime T: type) *T
     pub fn send(d: *const Dispatcher, gpa: Allocator, io: Io, r: Recipient, notification: anytype) !void
     pub fn queue(d: *const Dispatcher, comptime Jobs: type, backend: anytype, io: Io, r: Recipient, notification: anytype, opt: jobs.Options) !void
+    pub fn queueMany(
     pub fn deliver(d: *const Dispatcher, gpa: Allocator, io: Io, r: Recipient, notification: anytype, name: Bytes, id: Bytes) !void
 pub const Fake = struct
     pub const Record = struct { kind: []u8, recipient_id: i64, data: []u8 };
@@ -1099,6 +1156,7 @@ pub const Json = struct
     pub fn decode(comptime T: type, a: Allocator, bytes: Bytes) !T
 pub fn Registry(comptime jobs: anytype) type
         pub fn dispatch(backend: anytype, comptime Job: type, payload: Job.Payload, opt: Options) !void
+        pub fn dispatchBatch(backend: anytype, comptime Job: type, gpa: Allocator, payloads: []const Job.Payload, opt: Options) !void
         pub fn sync(ctx: *Context, comptime Job: type, payload: Job.Payload) !void
         pub fn run(ctx: *Context, msg: Message) !void
 pub const Fake = struct
@@ -1119,6 +1177,7 @@ pub const schema: db.Migration = .{ .id = "0002_bazig_queue", .kind = .{ .schema
 pub fn statement(q: Sql, comptime sql: Bytes) Bytes
 pub fn exec(q: Sql, comptime sql: Bytes, params: []const db.Value) !usize
 pub fn push(q: Sql, msg: queue.Message, opt: queue.Options) !void
+pub fn pushBatch(q: Sql, items: []const queue.Message, opt: queue.Options) !void
 pub fn pending(q: Sql, name: Bytes) !usize
 pub fn failed(q: Sql, name: Bytes) !usize
 pub const Lease = struct
@@ -1229,7 +1288,7 @@ pub const Locks = struct
     pub fn release(self: Locks, key: Bytes, owner: Owner) !void
 pub fn remember(self: Store, gpa: Allocator, key: Bytes, opt: cache.Remember, loader: cache.Loader) ![]u8
 # src/scheduler/root.zig
-pub const time = @import("time.zig");
+pub const time = @import("bazig_services").time;
 pub const Zone = time.Zone;
 pub const Dst = time.Dst;
 pub const Rule = time.Rule;
@@ -1263,33 +1322,13 @@ pub const Engine = struct
     pub fn status(self: *Engine, name: Bytes) !?Status
     pub fn health(self: *Engine, _: Io, detail: *Io.Writer) !services.health.State
     pub fn command(self: *Engine, args: []const Bytes, out: *Io.Writer) !void
-# src/scheduler/time.zig
-pub const Civil = struct { year: i64, month: u8, day: u8 };
-pub fn daysFromCivil(year: i64, month: u8, day: u8) i64
-pub fn civilFromDays(days: i64) Civil
-pub fn weekday(days: i64) u8
-pub fn daysInMonth(year: i64, month: u8) u8
-pub fn writeIso(w: *std.Io.Writer, ms: i64) std.Io.Writer.Error!void
-pub const Rule = struct
-    pub const When = struct { month: u8, week: u8, day: u8, time: i32 = 7200 };
-    pub const Daylight = struct { offset: i32, start: When, end: When };
-    pub fn parse(s: Bytes) !Rule
-    pub fn offsetAt(r: Rule, t: i64) i32
-pub const Shift = struct { at: i64, offset: i32 };
-pub const Zone = struct
-    pub const utc: Zone = .{};
-    pub fn parse(gpa: Allocator, name: Bytes, tzif: Bytes) !Zone
-    pub fn load(gpa: Allocator, io: std.Io, dir: std.Io.Dir, name: Bytes) !Zone
-    pub fn deinit(z: *Zone, gpa: Allocator) void
-    pub fn offsetAt(z: *const Zone, t: i64) i32
-pub const Dst = struct
-pub fn resolve(z: *const Zone, w: i64, policy: Dst, out: *[2]i64) []i64
 # src/services/root.zig
 pub const Clock = @import("clock.zig").Clock;
 pub const FakeClock = @import("clock.zig").FakeClock;
 pub const Service = @import("registry.zig").Service;
 pub const Registry = @import("registry.zig").Registry;
 pub const health = @import("health.zig");
+pub const time = @import("time.zig");
 pub const correlation = @import("correlation.zig");
 pub const redacted = @import("redact.zig").redacted;
 pub const HttpClient = @import("http_client.zig");
@@ -1340,6 +1379,28 @@ pub fn writeJson(r: Report, out: *Io.Writer, show: Disclosure) !void
 pub fn command(io: Io, clock: Clock, checks: []const Check, args: []const Bytes, out: *Io.Writer) !void
 pub fn respond(ctx: anytype, r: Report, show: Disclosure) !void
 pub fn live(ctx: anytype) !void
+# src/services/time.zig
+pub const Civil = struct { year: i64, month: u8, day: u8 };
+pub fn daysFromCivil(year: i64, month: u8, day: u8) i64
+pub fn civilFromDays(days: i64) Civil
+pub fn weekday(days: i64) u8
+pub fn daysInMonth(year: i64, month: u8) u8
+pub fn writeIso(w: *std.Io.Writer, ms: i64) std.Io.Writer.Error!void
+pub const Rule = struct
+    pub const When = struct { month: u8, week: u8, day: u8, time: i32 = 7200 };
+    pub const Daylight = struct { offset: i32, start: When, end: When };
+    pub fn parse(s: Bytes) !Rule
+    pub fn offsetAt(r: Rule, t: i64) i32
+pub const Shift = struct { at: i64, offset: i32 };
+pub const Zone = struct
+    pub const utc: Zone = .{};
+    pub fn fromRule(name: Bytes, posix_tz: Bytes) !Zone
+    pub fn parse(gpa: Allocator, name: Bytes, tzif: Bytes) !Zone
+    pub fn load(gpa: Allocator, io: std.Io, dir: std.Io.Dir, name: Bytes) !Zone
+    pub fn deinit(z: *Zone, gpa: Allocator) void
+    pub fn offsetAt(z: *const Zone, t: i64) i32
+pub const Dst = struct
+pub fn resolve(z: *const Zone, w: i64, policy: Dst, out: *[2]i64) []i64
 # src/services/correlation.zig
 pub const max_len = 64;
 pub fn valid(id: []const u8) bool
@@ -1580,12 +1641,18 @@ pub fn reach(comptime types: anytype) []const type
 pub fn kindOf(comptime T: type) Kind
 # src/view/root.zig
 pub const TrustedHtml = values.TrustedHtml;
+pub const Head = values.Head;
+pub const Alternate = values.Alternate;
 pub const trusted = values.trusted;
 pub const sanitize = values.sanitize;
 pub const json = values.json;
 pub const attribute = values.attribute;
 pub const url = values.url;
 pub const assetUrl = values.assetUrl;
+pub const urlSegment = values.urlSegment;
+pub const srcset = values.srcset;
+pub const render = @import("http.zig").render;
+pub const renderCompressed = @import("http.zig").renderCompressed;
 pub const respond = @import("http.zig").respond;
 pub const stream = @import("http.zig").stream;
 pub inline fn field(value: anytype, comptime name: []const u8, comptime loc: []const u8) Field(@TypeOf(value), name, loc)
@@ -1596,6 +1663,8 @@ pub inline fn iterable(value: anytype, comptime loc: []const u8) @TypeOf(value)
 pub fn component(comptime Page: type, props: anytype) Component(Page, @TypeOf(props))
 pub fn write(out: *std.Io.Writer, value: anytype, comptime loc: []const u8) !void
 # src/view/http.zig
+pub fn render(ctx: *Context, comptime Page: type, model: anytype) !void
+pub fn renderCompressed(ctx: *Context, comptime Page: type, model: anytype) !void
 pub fn respond(ctx: *Context, comptime Page: type, model: anytype, buffer: []u8) !void
 pub fn stream(ctx: *Context, comptime Page: type, model: anytype, buffer: []u8) !void
 # environment

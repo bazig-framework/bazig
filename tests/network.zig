@@ -180,7 +180,7 @@ test "header_ms closes a partial request head long before request_ms" {
 }
 
 test "header_ms closes an idle kept-alive connection long before request_ms" {
-    var app = try b.Application.init(t.allocator, .{ .address = loopback, .workers = 1, .header_ms = 100, .request_ms = 10_000 });
+    var app = try b.Application.init(t.allocator, .{ .address = loopback, .workers = 2, .header_ms = 100, .request_ms = 10_000 });
     defer app.deinit();
     try app.get("/", hello);
     app.finalize();
@@ -214,7 +214,7 @@ test "request_ms restarts when the request head arrives after idle time" {
             try ctx.text("slow");
         }
     };
-    var app = try b.Application.init(t.allocator, .{ .address = loopback, .workers = 1, .header_ms = 1000, .request_ms = 1000 });
+    var app = try b.Application.init(t.allocator, .{ .address = loopback, .workers = 2, .header_ms = 1000, .request_ms = 1000 });
     defer app.deinit();
     try app.get("/", hello);
     try app.get("/slow", Slow.handler);
@@ -382,7 +382,7 @@ fn readChunked(reader: *std.Io.Reader, buffer: []u8) ![]u8 {
 }
 
 test "streamed replies on a kept-alive connection are not delayed by Nagle and delayed ACKs" {
-    var app = try b.Application.init(t.allocator, .{ .address = loopback, .workers = 1, .request_ms = 5000 });
+    var app = try b.Application.init(t.allocator, .{ .address = loopback, .workers = 2, .request_ms = 5000 });
     defer app.deinit();
     try app.get("/page", largePage);
     app.finalize();

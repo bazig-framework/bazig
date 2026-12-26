@@ -543,3 +543,81 @@ test "worker throttles mid-run heartbeats and flushes final stats on exit" {
     try t.expect(!final.running);
     try t.expectEqual(@as(i64, 3), final.completed);
 }
+
+test "storage.images.Job runs photo.process through queue.Registry and invokes on_ready" {
+    const storage = @import("bazig_storage");
+    const sqlite = @import("bazig_sqlite");
+
+    const PhotoRunner = struct {
+        fn run(_: *anyopaque, _: std.mem.Allocator, io: std.Io, req: storage.images.ResizeRequest) anyerror!void {
+            var bytes: [30]u8 = @splat(0);
+            @memcpy(bytes[0..4], "RIFF");
+            std.mem.writeInt(u32, bytes[4..8], 22, .little);
+            @memcpy(bytes[8..16], "WEBPVP8X");
+            std.mem.writeInt(u32, bytes[16..20], 10, .little);
+            const wm = req.width - 1;
+            const hm = @max(@as(u32, 1), req.width / 2) - 1;
+            bytes[24] = @truncate(wm);
+            bytes[25] = @truncate(wm >> 8);
+            bytes[26] = @truncate(wm >> 16);
+            bytes[27] = @truncate(hm);
+            bytes[28] = @truncate(hm >> 8);
+            bytes[29] = @truncate(hm >> 16);
+            try req.work_dir.writeFile(io, .{ .sub_path = req.output_name, .data = &bytes });
+        }
+    };
+    const PhotoState = struct {
+        disk: storage.Disk,
+        work_dir: std.Io.Dir,
+        options: storage.images.Options,
+        ready_id: i64 = 0,
+        variant_count: usize = 0,
+    };
+    const Hooks = struct {
+        fn onReady(ctx: *queue.Context, job: storage.images.ProcessPayload, result: *const storage.images.Result) !void {
+            const s = ctx.state(PhotoState);
+            s.ready_id = job.id;
+            s.variant_count = result.variants.len;
+        }
+    };
+    const ProcessPhoto = storage.images.Job(*queue.Context, PhotoState, Hooks.onReady);
+    const PhotoJobs = queue.Registry(.{ProcessPhoto});
+
+    var raw = try sqlite.Connection.open(":memory:", .{});
+    defer raw.close();
+    var log_buf: [512]u8 = undefined;
+    var log_w = std.Io.Writer.fixed(&log_buf);
+    try db.migrate(raw.db(), t.allocator, &.{ queue.Sql.schema, queue.workers.schema }, .up, &log_w);
+
+    var work = t.tmpDir(.{ .iterate = true });
+    defer work.cleanup();
+    var fake = storage.Fake.init(t.allocator, 4096);
+    defer fake.deinit();
+    var png = [24]u8{ 0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n', 0, 0, 0, 13, 'I', 'H', 'D', 'R', 0, 0, 0, 0, 0, 0, 0, 0 };
+    std.mem.writeInt(u32, png[16..20], 1000, .big);
+    std.mem.writeInt(u32, png[20..24], 500, .big);
+    try fake.disk().put("raw/7.png", &png);
+
+    var dummy: u8 = 0;
+    var state: PhotoState = .{
+        .disk = fake.disk(),
+        .work_dir = work.dir,
+        .options = .{ .runner = .{ .ptr = &dummy, .runFn = PhotoRunner.run } },
+    };
+    const q = queue.Sql{ .conn = raw.db(), .gpa = t.allocator, .io = t.io, .clock = services.Clock.system(t.io) };
+    try PhotoJobs.dispatch(&q, ProcessPhoto, .{
+        .id = 7,
+        .source_key = "raw/7.png",
+        .output_prefix = "photos/7",
+        .widths = &.{ 400, 800 },
+    }, .{});
+
+    var worker = try queue.Worker(PhotoJobs).init(q, &state, .{ .name = "photos" });
+    defer worker.deinit();
+    try worker.run(.{ .stop_when_empty = true });
+
+    try t.expectEqual(@as(i64, 7), state.ready_id);
+    try t.expectEqual(2, state.variant_count);
+    try fake.expectExists("photos/7/w400.webp");
+    try fake.expectExists("photos/7/w800.webp");
+}

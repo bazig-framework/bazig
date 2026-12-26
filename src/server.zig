@@ -868,7 +868,7 @@ fn runRequest(
         link,
         server.metrics_registry,
         e.peerAddress(),
-        true,
+        null,
         defer_state.hook(),
         received,
     );
@@ -1119,8 +1119,8 @@ fn openBlockingListener(io: Io, addr: net.IpAddress, reuse_address: bool, reuse_
     return addr.listen(io, .{ .reuse_address = reuse_address });
 }
 
-fn closeIfSaturated(server: *Server, request: *std.http.Server.Request, has_pipelined: bool) void {
-    if (!has_pipelined and server.busy_workers.load(.acquire) >= server.slots.len) {
+pub fn closeIfSaturated(server: *Server, request: *std.http.Server.Request) void { // internal
+    if (request.head.keep_alive and server.busy_workers.load(.acquire) >= server.slots.len) {
         request.head.keep_alive = false;
         if (!server.warned_idle_close.swap(true, .acq_rel)) {
             std.log.warn("all {d} workers busy; closing keep-alive connections after reply", .{server.slots.len});
@@ -1172,8 +1172,6 @@ fn serveThreaded(server: *Server, slot: *Slot, link: *sse.Link) !bool {
     var wire = std.http.Server.init(&in.interface, &out.interface);
     while (!server.stopping.isSet()) {
         var request = try transport.receive(&wire, server.app.config.header_bytes) orelse break;
-        const pipelined = in.interface.bufferedLen() > 0;
-        server.closeIfSaturated(&request, pipelined);
         if (!server.admit(slot)) break;
         defer server.finish(slot, out.interface.end > 0);
         if (!try transport.processWith(
@@ -1185,7 +1183,7 @@ fn serveThreaded(server: *Server, slot: *Slot, link: *sse.Link) !bool {
             if (server.streams != null) link else null,
             server.metrics_registry,
             link.socket.socket.address,
-            pipelined,
+            server,
             null,
             null,
         )) break;
@@ -1214,8 +1212,6 @@ fn serveThreadedTls(server: *Server, slot: *Slot, link: *sse.Link, tls_ctx: *Tls
     var wire = std.http.Server.init(&tls_in.interface, &tls_out.interface);
     while (!server.stopping.isSet()) {
         var request = try transport.receive(&wire, server.app.config.header_bytes) orelse break;
-        const pipelined = tls_in.interface.bufferedLen() > 0;
-        server.closeIfSaturated(&request, pipelined);
         if (!server.admit(slot)) break;
         defer server.finish(slot, tls_out.interface.end > 0);
         // Never pass SSE link on a TLS socket; sse.Pool writes raw plaintext.
@@ -1228,7 +1224,7 @@ fn serveThreadedTls(server: *Server, slot: *Slot, link: *sse.Link, tls_ctx: *Tls
             null,
             server.metrics_registry,
             link.socket.socket.address,
-            pipelined,
+            server,
             null,
             null,
         )) break;

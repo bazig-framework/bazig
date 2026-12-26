@@ -576,7 +576,7 @@ pub fn serveFrom(app: *const Application, space: *Workspace, io: std.Io, in: *st
     var wire = http.Server.init(in, out);
     while (try receive(&wire, app.config.header_bytes)) |head| {
         var request = head;
-        const keep = try processWith(app, space, io, &request, null, null, app.config.metrics, peer, in.bufferedLen() > 0, null, null);
+        const keep = try processWith(app, space, io, &request, null, null, app.config.metrics, peer, null, null, null);
         if (!keep) {
             if (out.end > 0) try out.flush();
             return;
@@ -885,7 +885,7 @@ fn invalid(req: *http.Server.Request, status: http.Status) !bool {
 }
 
 pub fn process(app: *const Application, space: *Workspace, io: std.Io, request: *http.Server.Request, stopping: ?*const std.Io.Event, link: ?*@import("sse.zig").Link, metrics: ?*@import("metrics.zig").Registry, peer: ?std.Io.net.IpAddress) !bool {
-    return processWith(app, space, io, request, stopping, link, metrics, peer, false, null, null);
+    return processWith(app, space, io, request, stopping, link, metrics, peer, null, null, null);
 }
 
 pub fn contentType(head: []const u8) []const u8 { // internal
@@ -930,7 +930,7 @@ pub fn refuse(app: *const Application, ctx: *Context, status: http.Status) !void
 }
 
 /// Takes over `received`, an upload the transport has already parsed.
-pub fn processWith(app: *const Application, space: *Workspace, io: std.Io, request: *http.Server.Request, stopping: ?*const std.Io.Event, link: ?*@import("sse.zig").Link, metrics: ?*@import("metrics.zig").Registry, peer: ?std.Io.net.IpAddress, defer_flush: bool, defer_hook: ?DeferHook, received: ?multipart.Upload) !bool { // internal
+pub fn processWith(app: *const Application, space: *Workspace, io: std.Io, request: *http.Server.Request, stopping: ?*const std.Io.Event, link: ?*@import("sse.zig").Link, metrics: ?*@import("metrics.zig").Registry, peer: ?std.Io.net.IpAddress, threaded: ?*@import("server.zig"), defer_hook: ?DeferHook, received: ?multipart.Upload) !bool { // internal
     defer space.reset();
     var upload = received;
     defer if (upload) |*parsed| parsed.discard(io);
@@ -1030,12 +1030,15 @@ pub fn processWith(app: *const Application, space: *Workspace, io: std.Io, reque
     } else {
         request.server.reader.state = .ready;
     }
+    // Buffered bytes belong to the next request only after this body has been consumed.
+    const pipelined = request.server.reader.in.bufferedLen() != 0;
+    if (!pipelined) if (threaded) |server| server.closeIfSaturated(request);
     const id = allocateId();
     var random_id: [24]u8 = undefined;
     const inbound = if (app.config.adopt_correlation) inboundCorrelation(head) else null;
     const correlation_id = inbound orelse correlation.generate(io, &random_id);
     var digits: [20]u8 = undefined;
-    var response: Response = .{ .request = request, .stopping = stopping, .link = link, .defer_flush = defer_flush, .defer_hook = defer_hook, .id = formatUint(&digits, id) };
+    var response: Response = .{ .request = request, .stopping = stopping, .link = link, .defer_flush = defer_hook != null or pipelined, .defer_hook = defer_hook, .id = formatUint(&digits, id) };
     var pattern: []const u8 = "-";
     var metric_route: []const u8 = "-";
     var failure: ?[]const u8 = null;

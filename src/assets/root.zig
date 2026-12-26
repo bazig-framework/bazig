@@ -53,7 +53,8 @@ pub const Resolver = struct {
     }
 };
 
-/// Keep directories, embedded slices and configuration alive for all requests.
+/// Keep directories and configuration alive for all requests. Embedded inputs
+/// and their bytes must stay alive and immutable from registration until shutdown.
 /// Filesystem reads use the supplied thread-safe allocator for one bounded file.
 pub const Mount = struct {
     pub const Source = union(enum) {
@@ -67,12 +68,27 @@ pub const Mount = struct {
     immutable: Bytes = "public, max-age=31536000, immutable",
     revalidate: Bytes = "no-cache",
 
+    fn embeddedBytes(list: []const Input, name: Bytes) !Bytes {
+        for (list) |item| if (std.mem.eql(u8, item.name, name)) return item.bytes;
+        return error.MissingAsset;
+    }
+
+    fn digestHex(bytes: Bytes) [64]u8 {
+        var digest: [32]u8 = undefined;
+        std.crypto.hash.sha2.Sha256.hash(bytes, &digest, .{});
+        return std.fmt.bytesToHex(digest, .lower);
+    }
+
     /// Call during startup and discard the app on error.
     pub fn register(m: Mount, app: *bazig.Application, handler: *const fn (*bazig.Context) anyerror!void) !void {
         try m.resolver.validate();
         var buf: [2050]u8 = undefined;
         for (m.resolver.manifest.entries) |entry| {
             if (mime(entry.path) == null) return error.InvalidAssetType;
+            if (m.source == .embedded) if (entry.etag) |tag| {
+                const bytes = try embeddedBytes(m.source.embedded, entry.name);
+                if (!std.mem.eql(u8, tag, "\"" ++ digestHex(bytes) ++ "\"")) return error.AssetMismatch;
+            };
             try app.get(try std.fmt.bufPrint(&buf, "{s}{s}", .{ m.resolver.prefix, entry.path }), handler);
         }
     }
@@ -86,9 +102,7 @@ pub const Mount = struct {
         } else return error.MissingAsset;
         const name = entry.name;
         const bytes = switch (m.source) {
-            .embedded => |list| for (list) |item| {
-                if (std.mem.eql(u8, item.name, name)) break item.bytes;
-            } else return error.MissingAsset,
+            .embedded => |list| try embeddedBytes(list, name),
             .directory => |d| read(d.allocator, ctx.io, d.dir, path, m.max_bytes) catch |err| switch (err) {
                 error.FileNotFound => {
                     ctx.status = .not_found;
@@ -113,9 +127,7 @@ pub const Mount = struct {
             }
         }
         if (!Manifest.matches(name, path, bytes)) return error.AssetMismatch;
-        var digest: [32]u8 = undefined;
-        std.crypto.hash.sha2.Sha256.hash(bytes, &digest, .{});
-        const hex = std.fmt.bytesToHex(digest, .lower);
+        const hex = digestHex(bytes);
         return sendPossiblyCompressed(ctx, bytes, content_type, cache, &hex);
     }
 };

@@ -39,6 +39,19 @@ const State = struct {
     }
 };
 
+test "registration rejects embedded bytes that disagree with cached asset tags" {
+    var manifest = try assets.Manifest.init(t.allocator, &inputs);
+    defer manifest.deinit();
+    for (0..inputs.len) |index| {
+        var changed = inputs;
+        changed[index].bytes = "changed";
+        const mount = assets.Mount{ .resolver = .{ .manifest = &manifest }, .source = .{ .embedded = &changed } };
+        var app = try bazig.Application.init(t.allocator, .{});
+        defer app.deinit();
+        try t.expectError(error.AssetMismatch, mount.register(&app, State.handle));
+    }
+}
+
 test "register only manifest routes and distinguish fingerprints from ordinary assets" {
     var manifest = try assets.Manifest.init(t.allocator, &inputs);
     defer manifest.deinit();

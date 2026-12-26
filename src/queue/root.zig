@@ -87,10 +87,12 @@ pub fn Registry(comptime jobs: anytype) type {
         }
 
         /// Enqueue a slice of payloads using `backend.pushBatch` when available, otherwise `push`.
+        /// `opt.unique` names a single job, so a batch rejects it with `error.InvalidUnique`.
         pub fn dispatchBatch(backend: anytype, comptime Job: type, gpa: Allocator, payloads: []const Job.Payload, opt: Options) !void {
             comptime registered(Job);
             if (payloads.len == 0) return;
             try opt.validate();
+            if (opt.unique != null) return error.InvalidUnique;
             const B = switch (@typeInfo(@TypeOf(backend))) {
                 .pointer => |p| p.child,
                 else => @TypeOf(backend),

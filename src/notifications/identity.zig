@@ -79,7 +79,7 @@ pub const Translations = struct {
                 return switch (purpose) {
                     .verify_email, .change_email => .{
                         .subject = translator.t(l, "auth.mail.verify.subject", .{ .app = app }),
-                        .body = translator.t(l, "auth.mail.verify.body", .{ .code = code, .minutes = 1440 }),
+                        .body = translator.t(l, "auth.mail.verify.body", .{ .code = code, .minutes = @as(u32, if (purpose == .verify_email) 1440 else 60) }),
                     },
                     .reset_password => .{
                         .subject = translator.t(l, "auth.mail.reset.subject", .{ .app = app }),

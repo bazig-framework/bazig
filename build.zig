@@ -106,24 +106,23 @@ pub fn build(b: *std.Build) void {
         .imports = &.{.{ .name = "bazig", .module = bazig }},
     });
     const compiler = viewCompiler(b, b.path("src/view/main.zig"), view);
-    const fixture: std.Build.LazyPath = if (b.option([]const u8, "view-fixture", "Override the page in test-view")) |path|
+    const fixture: ?std.Build.LazyPath = if (b.option([]const u8, "view-fixture", "Override the page in test-view")) |path|
         .{ .cwd_relative = path }
     else
-        b.path("tests/views/page.bz.html");
-    const listing = compiler.compile(b.path("tests/views/listing.bz.html"));
-    listing.addImport("item", compiler.compile(b.path("tests/views/item.bz.html")));
+        null;
+    const test_views = compiler.folder("tests/views");
     const view_tests = b.addTest(.{ .root_module = b.createModule(.{
         .root_source_file = b.path("tests/view.zig"),
         .target = target,
         .optimize = optimize,
         .imports = &.{
-            .{ .name = "page", .module = compiler.compile(fixture) },
-            .{ .name = "listing", .module = listing },
             .{ .name = "bazig_view", .module = view },
-            .{ .name = "layout", .module = compiler.compile(b.path("tests/views/layout.bz.html")) },
-            .{ .name = "link", .module = compiler.compile(b.path("tests/views/link.bz.html")) },
         },
     }) });
+    test_views.addTo(view_tests.root_module);
+    if (fixture) |override| {
+        view_tests.root_module.addImport("page", compiler.compile(override));
+    }
     const compiler_tests = b.addTest(.{ .root_module = b.createModule(.{
         .root_source_file = b.path("src/view/compiler.zig"),
         .target = b.graph.host,
@@ -140,6 +139,7 @@ pub fn build(b: *std.Build) void {
         .imports = &.{},
     });
     bazig.addImport("bazig_services", services);
+    i18n.addImport("bazig_services", services);
     const db = b.addModule("bazig_db", .{
         .root_source_file = b.path("src/db/root.zig"),
         .target = target,
@@ -1298,6 +1298,24 @@ fn viewCompiler(b: *std.Build, source: std.Build.LazyPath, view: *std.Build.Modu
     };
 }
 
+pub const ViewFolder = struct {
+    pub const Entry = struct {
+        name: []const u8,
+        module: *std.Build.Module,
+    };
+
+    entries: []const Entry,
+
+    pub fn get(self: ViewFolder, name: []const u8) *std.Build.Module {
+        for (self.entries) |entry| if (std.mem.eql(u8, entry.name, name)) return entry.module;
+        std.debug.panic("unknown view '{s}' in folder", .{name});
+    }
+
+    pub fn addTo(self: ViewFolder, mod: *std.Build.Module) void {
+        for (self.entries) |entry| mod.addImport(entry.name, entry.module);
+    }
+};
+
 pub const ViewCompiler = struct {
     b: *std.Build,
     view: *std.Build.Module,
@@ -1310,6 +1328,107 @@ pub const ViewCompiler = struct {
             .root_source_file = run.addOutputFileArg("view.zig"),
             .imports = &.{.{ .name = "bazig_view", .module = self.view }},
         });
+    }
+
+    /// Recursively compile every `*.bz.html` file under `dir_path` (relative to the build root)
+    /// and wire `@include(partial, ...)` imports automatically in any order.
+    pub fn folder(self: ViewCompiler, dir_path: []const u8) ViewFolder {
+        const b = self.b;
+        const gpa = b.allocator;
+        const io = b.graph.io;
+        var root_dir = b.root.openDir(io, dir_path, .{ .iterate = true }) catch |err|
+            std.debug.panic("cannot open views folder '{s}': {t}", .{ dir_path, err });
+        defer root_dir.close(io);
+
+        const Discovered = struct { name: []const u8, rel: []const u8, full: []const u8 };
+        var found: std.ArrayList(Discovered) = .empty;
+        collectViews(gpa, io, root_dir, dir_path, "", &found);
+        std.mem.sort(Discovered, found.items, {}, struct {
+            fn less(_: void, a: Discovered, c: Discovered) bool {
+                return std.mem.lessThan(u8, a.name, c.name);
+            }
+        }.less);
+        for (found.items, 0..) |item, i| {
+            if (i != 0 and std.mem.eql(u8, item.name, found.items[i - 1].name)) {
+                std.debug.panic("duplicate view name '{s}' ({s} and {s})", .{ item.name, found.items[i - 1].full, item.full });
+            }
+        }
+
+        const entries = gpa.alloc(ViewFolder.Entry, found.items.len) catch @panic("OOM");
+        for (found.items, entries) |item, *entry| {
+            entry.* = .{ .name = item.name, .module = self.compile(b.path(item.full)) };
+        }
+        const deps = gpa.alloc([]const usize, found.items.len) catch @panic("OOM");
+        for (found.items, deps, entries) |item, *dep_list, entry| {
+            const src = root_dir.readFileAlloc(io, item.rel, gpa, .limited(1024 * 1024)) catch |err|
+                std.debug.panic("cannot read view '{s}': {t}", .{ item.full, err });
+            var refs: std.ArrayList(usize) = .empty;
+            var pos: usize = 0;
+            while (std.mem.findPos(u8, src, pos, "@include")) |at| {
+                pos = at + "@include".len;
+                if (at > 0 and src[at - 1] == '@') continue;
+                while (pos < src.len and std.ascii.isWhitespace(src[pos])) pos += 1;
+                if (pos >= src.len or src[pos] != '(') continue;
+                pos += 1;
+                const comma = std.mem.findScalarPos(u8, src, pos, ',') orelse continue;
+                const target = std.mem.trim(u8, src[pos..comma], &std.ascii.whitespace);
+                if (!std.zig.isValidId(target)) continue;
+                const idx = for (entries, 0..) |candidate, ci| {
+                    if (std.mem.eql(u8, candidate.name, target)) break ci;
+                } else std.debug.panic("view '{s}' includes unknown partial '{s}'", .{ item.full, target });
+                var seen = false;
+                for (refs.items) |prev| if (prev == idx) {
+                    seen = true;
+                    break;
+                };
+                if (!seen) {
+                    refs.append(gpa, idx) catch @panic("OOM");
+                    entry.module.addImport(target, entries[idx].module);
+                }
+            }
+            dep_list.* = refs.items;
+        }
+        const marks = gpa.alloc(u8, found.items.len) catch @panic("OOM");
+        @memset(marks, 0);
+        for (0..found.items.len) |i| {
+            if (marks[i] == 0) checkViewCycle(i, deps, marks, entries);
+        }
+        return .{ .entries = entries };
+    }
+
+    fn checkViewCycle(idx: usize, deps: []const []const usize, marks: []u8, entries: []const ViewFolder.Entry) void {
+        marks[idx] = 1;
+        for (deps[idx]) |next| {
+            if (marks[next] == 1) std.debug.panic("circular @include involving '{s}' and '{s}'", .{ entries[idx].name, entries[next].name });
+            if (marks[next] == 0) checkViewCycle(next, deps, marks, entries);
+        }
+        marks[idx] = 2;
+    }
+
+    fn collectViews(gpa: std.mem.Allocator, io: std.Io, dir: std.Io.Dir, base: []const u8, sub: []const u8, out: anytype) void {
+        var it = dir.iterate();
+        while (it.next(io) catch |err| std.debug.panic("cannot read views directory: {t}", .{err})) |entry| {
+            if (entry.name[0] == '.') continue;
+            const rel = if (sub.len == 0)
+                gpa.dupe(u8, entry.name) catch @panic("OOM")
+            else
+                std.fmt.allocPrint(gpa, "{s}/{s}", .{ sub, entry.name }) catch @panic("OOM");
+            if (entry.kind == .directory) {
+                var child = dir.openDir(io, entry.name, .{ .iterate = true }) catch |err|
+                    std.debug.panic("cannot open views subdirectory '{s}': {t}", .{ rel, err });
+                defer child.close(io);
+                collectViews(gpa, io, child, base, rel, out);
+            } else if (entry.kind == .file and std.mem.endsWith(u8, entry.name, ".bz.html")) {
+                const stem = rel[0 .. rel.len - ".bz.html".len];
+                const name = gpa.dupe(u8, stem) catch @panic("OOM");
+                for (name) |*c| {
+                    if (c.* == '/' or c.* == '\\' or c.* == '-') c.* = '_';
+                }
+                if (!std.zig.isValidId(name)) std.debug.panic("view file '{s}' does not map to a valid Zig identifier ('{s}')", .{ rel, name });
+                const full = std.fmt.allocPrint(gpa, "{s}/{s}", .{ base, rel }) catch @panic("OOM");
+                out.append(gpa, .{ .name = name, .rel = rel, .full = full }) catch @panic("OOM");
+            }
+        }
     }
 };
 

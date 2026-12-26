@@ -95,10 +95,154 @@ fn writeUrl(out: *Writer, bytes: Bytes, asset: bool) UrlError!void {
     if (std.mem.findAny(u8, bytes, ":/?#")) |i| {
         if (bytes[i] == ':') {
             const scheme = bytes[0..i];
-            if (!std.ascii.eqlIgnoreCase(scheme, "https") and !std.ascii.eqlIgnoreCase(scheme, "http")) return error.InvalidUrl;
-            const uri = std.Uri.parseAfterScheme(scheme, bytes[i + 1 ..]) catch return error.InvalidUrl;
-            if (uri.host == null or uri.user != null) return error.InvalidUrl;
+            const rest = bytes[i + 1 ..];
+            if (std.ascii.eqlIgnoreCase(scheme, "https") or std.ascii.eqlIgnoreCase(scheme, "http")) {
+                const uri = std.Uri.parseAfterScheme(scheme, rest) catch return error.InvalidUrl;
+                if (uri.host == null or uri.user != null) return error.InvalidUrl;
+            } else if (!asset and (std.ascii.eqlIgnoreCase(scheme, "tel") or std.ascii.eqlIgnoreCase(scheme, "mailto"))) {
+                if (rest.len == 0) return error.InvalidUrl;
+            } else return error.InvalidUrl;
         }
     }
     try bazig.escape(bytes).format(out);
 }
+
+/// Percent-encode a single path or query segment inside a fixed root-relative URL prefix.
+pub fn urlSegment(out: *Writer, value: anytype, comptime loc: Bytes) Writer.Error!void {
+    const T = @TypeOf(value);
+    switch (@typeInfo(T)) {
+        .int, .comptime_int => return out.print("{d}", .{value}),
+        else => {},
+    }
+    const bytes = text(&value, loc, "URL segment text or integer");
+    for (bytes) |c| {
+        if (std.ascii.isAlphanumeric(c) or c == '-' or c == '.' or c == '_' or c == '~') {
+            try out.writeByte(c);
+        } else {
+            const hex = "0123456789ABCDEF";
+            try out.writeAll(&.{ '%', hex[c >> 4], hex[c & 0x0f] });
+        }
+    }
+}
+
+fn validHttpOrRelativeUrl(bytes: Bytes) bool {
+    if (bytes.len == 0 or std.mem.startsWith(u8, bytes, "//")) return false;
+    for (bytes) |c| if (c <= ' ' or c == 0x7f or c == '\\') return false;
+    if (std.mem.findAny(u8, bytes, ":/?#")) |i| {
+        if (bytes[i] == ':') {
+            const scheme = bytes[0..i];
+            if (!std.ascii.eqlIgnoreCase(scheme, "https") and !std.ascii.eqlIgnoreCase(scheme, "http")) return false;
+            const uri = std.Uri.parseAfterScheme(scheme, bytes[i + 1 ..]) catch return false;
+            if (uri.host == null or uri.user != null) return false;
+        }
+    }
+    return true;
+}
+
+fn validSrcsetDescriptor(desc: Bytes) bool {
+    if (desc.len < 2) return false;
+    const suffix = desc[desc.len - 1];
+    const num = desc[0 .. desc.len - 1];
+    if (suffix == 'w') {
+        if (num[0] == '0') return false;
+        for (num) |c| if (!std.ascii.isDigit(c)) return false;
+        return true;
+    }
+    if (suffix == 'x') {
+        var dots: usize = 0;
+        var digits: usize = 0;
+        var nonzero = false;
+        for (num) |c| {
+            if (c == '.') {
+                dots += 1;
+                if (dots > 1) return false;
+            } else if (std.ascii.isDigit(c)) {
+                digits += 1;
+                if (c != '0') nonzero = true;
+            } else return false;
+        }
+        return digits > 0 and nonzero and num[0] != '.' and num[num.len - 1] != '.';
+    }
+    return false;
+}
+
+/// Validate a comma-separated `srcset` attribute (URL + optional width/density descriptor) before
+/// writing any bytes.
+pub fn srcset(out: *Writer, value: anytype, comptime loc: Bytes) UrlError!void {
+    const raw = text(&value, loc, "srcset text");
+    if (raw.len == 0) return error.InvalidUrl;
+    // Validate every candidate before writing so InvalidUrl emits nothing.
+    var check = std.mem.splitScalar(u8, raw, ',');
+    var count: usize = 0;
+    while (check.next()) |part| {
+        const item = std.mem.trim(u8, part, " \t\n\r");
+        if (item.len == 0) return error.InvalidUrl;
+        var tokens = std.mem.tokenizeAny(u8, item, " \t\n\r");
+        const candidate = tokens.next() orelse return error.InvalidUrl;
+        if (!validHttpOrRelativeUrl(candidate)) return error.InvalidUrl;
+        if (tokens.next()) |desc| {
+            if (!validSrcsetDescriptor(desc)) return error.InvalidUrl;
+            if (tokens.next() != null) return error.InvalidUrl;
+        }
+        count += 1;
+    }
+    if (count == 0) return error.InvalidUrl;
+    var write_it = std.mem.splitScalar(u8, raw, ',');
+    var i: usize = 0;
+    while (write_it.next()) |part| : (i += 1) {
+        if (i != 0) try out.writeAll(", ");
+        const item = std.mem.trim(u8, part, " \t\n\r");
+        var tokens = std.mem.tokenizeAny(u8, item, " \t\n\r");
+        const candidate = tokens.next().?;
+        try bazig.escape(candidate).format(out);
+        if (tokens.next()) |desc| {
+            try out.writeByte(' ');
+            try out.writeAll(desc);
+        }
+    }
+}
+
+pub const Alternate = struct {
+    lang: Bytes,
+    href: Bytes,
+};
+
+/// Escaped document `<head>` metadata: title, description, Open Graph, Twitter Card, canonical and
+/// language alternates. All URLs are validated before writing.
+pub const Head = struct {
+    title: ?Bytes = null,
+    description: ?Bytes = null,
+    canonical: ?Bytes = null,
+    image: ?Bytes = null,
+    url: ?Bytes = null,
+    site_name: ?Bytes = null,
+    og_type: ?Bytes = null,
+    twitter_card: ?Bytes = null,
+    alternates: []const Alternate = &.{},
+
+    pub fn render(h: Head, out: *Writer) UrlError!void {
+        for ([_]?Bytes{ h.canonical, h.image, h.url }) |maybe| {
+            if (maybe) |u| if (!validHttpOrRelativeUrl(u)) return error.InvalidUrl;
+        }
+        for (h.alternates) |alt| {
+            if (!validHttpOrRelativeUrl(alt.href)) return error.InvalidUrl;
+        }
+        if (h.title) |v| {
+            try out.print("<title>{f}</title>", .{bazig.escape(v)});
+            try out.print("<meta property=\"og:title\" content=\"{f}\">", .{bazig.escape(v)});
+        }
+        if (h.description) |v| {
+            try out.print("<meta name=\"description\" content=\"{f}\">", .{bazig.escape(v)});
+            try out.print("<meta property=\"og:description\" content=\"{f}\">", .{bazig.escape(v)});
+        }
+        if (h.og_type) |v| try out.print("<meta property=\"og:type\" content=\"{f}\">", .{bazig.escape(v)});
+        if (h.site_name) |v| try out.print("<meta property=\"og:site_name\" content=\"{f}\">", .{bazig.escape(v)});
+        if (h.url) |v| try out.print("<meta property=\"og:url\" content=\"{f}\">", .{bazig.escape(v)});
+        if (h.image) |v| try out.print("<meta property=\"og:image\" content=\"{f}\">", .{bazig.escape(v)});
+        if (h.twitter_card) |v| try out.print("<meta name=\"twitter:card\" content=\"{f}\">", .{bazig.escape(v)});
+        if (h.canonical) |v| try out.print("<link rel=\"canonical\" href=\"{f}\">", .{bazig.escape(v)});
+        for (h.alternates) |alt| {
+            try out.print("<link rel=\"alternate\" hreflang=\"{f}\" href=\"{f}\">", .{ bazig.escape(alt.lang), bazig.escape(alt.href) });
+        }
+    }
+};

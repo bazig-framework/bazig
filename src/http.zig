@@ -155,9 +155,17 @@ pub const Response = struct {
     }
 
     /// Whether `h` may be sent: replies that set a cookie stay out of shared caches.
-    fn allows(res: *const Response, h: http.Header) bool {
+    fn allows(res: *const Response, h: http.Header, sets_cookie: bool) bool {
         if (!std.ascii.eqlIgnoreCase(h.name, "cache-control")) return true;
-        return !res.no_store and (!hasHeader(res.added[0..res.added_len], "set-cookie") or std.ascii.findIgnoreCase(h.value, "private") != null);
+        if (res.no_store) return false;
+        if (!sets_cookie) return true;
+        // Only unqualified private covers the whole reply. Quoted values can contain commas.
+        var directives = std.mem.splitScalar(u8, h.value, ',');
+        while (directives.next()) |part| {
+            if (std.mem.findScalar(u8, part, '"') != null) return false;
+            if (std.ascii.eqlIgnoreCase(trimOws(part), "private")) return true;
+        }
+        return false;
     }
 
     /// `own` comes from the call that sends the reply. A null `kind` leaves out what describes a body.
@@ -165,16 +173,17 @@ pub const Response = struct {
         var list: std.ArrayList(http.Header) = .initBuffer(buf);
         list.appendAssumeCapacity(.{ .name = "x-request-id", .value = res.id });
         if (kind) |value| list.appendAssumeCapacity(.{ .name = "content-type", .value = value });
-        for (own) |h| if (res.allows(h)) list.appendAssumeCapacity(h);
         const added = res.added[0..res.added_len];
-        for (added) |h| if (res.allows(h) and (accumulates(h.name) or !hasHeader(list.items, h.name))) list.appendAssumeCapacity(h);
+        const sets_cookie = hasHeader(added, "set-cookie") or hasHeader(own, "set-cookie");
+        for (own) |h| if (res.allows(h, sets_cookie)) list.appendAssumeCapacity(h);
+        for (added) |h| if (res.allows(h, sets_cookie) and (accumulates(h.name) or !hasHeader(list.items, h.name))) list.appendAssumeCapacity(h);
         const page = if (kind) |value| std.mem.startsWith(u8, value, "text/html") else false;
         const defaults = [_]?http.Header{
             if (kind != null) .{ .name = "x-content-type-options", .value = "nosniff" } else null,
             if (res.retry_after) |value| .{ .name = "retry-after", .value = value } else null,
             if (res.bearer_challenge) .{ .name = "www-authenticate", .value = "Bearer" } else null,
             if (res.content_security_policy) |value| .{ .name = "content-security-policy", .value = value } else null,
-            if (page or res.no_store or hasHeader(added, "set-cookie")) .{ .name = "cache-control", .value = "no-store" } else null,
+            if (page or res.no_store or sets_cookie) .{ .name = "cache-control", .value = "no-store" } else null,
             if (page) .{ .name = "x-frame-options", .value = "DENY" } else null,
         };
         for (defaults) |default| if (default) |h| if (!hasHeader(list.items, h.name)) list.appendAssumeCapacity(h);
@@ -360,10 +369,11 @@ pub const Response = struct {
         res: *Response,
         status: http.Status,
         bytes: []const u8,
-        kind: []const u8,
+        content_type: ?[]const u8,
         own: []const http.Header,
     ) !void {
         const out = res.request.server.out;
+        const kind = content_type orelse "";
         var len_buf: [20]u8 = undefined;
         const cl = formatUint(&len_buf, bytes.len);
         const no_body = res.request.head.method == .HEAD or status == .no_content or status == .not_modified;
@@ -404,13 +414,13 @@ pub const Response = struct {
             try out.writeAll(line[0..n]);
         }
         if (!res.request.head.keep_alive) try out.writeAll("connection: close\r\n");
-        if (status != .no_content) {
+        if (status != .no_content and status != .not_modified) {
             try out.writeAll("content-length: ");
             try out.writeAll(cl);
             try out.writeAll("\r\n");
         }
         var extra: Headers = undefined;
-        for (res.headers(&extra, kind, own)) |h| {
+        for (res.headers(&extra, content_type, own)) |h| {
             try out.writeAll(h.name);
             try out.writeAll(": ");
             try out.writeAll(h.value);
@@ -431,8 +441,7 @@ pub const Response = struct {
         var own: [max_extra_headers + 1]http.Header = undefined;
         own[0] = .{ .name = "etag", .value = tag };
         @memcpy(own[1..][0..additional.len], additional);
-        var buf: Headers = undefined;
-        try res.request.respond("", .{ .status = .not_modified, .extra_headers = res.headers(&buf, null, own[0 .. additional.len + 1]), .transfer_encoding = .none });
+        try res.writeFast(.not_modified, "", null, own[0 .. additional.len + 1]);
         return true;
     }
 };
@@ -869,23 +878,26 @@ fn unreachableHandler(_: *Context) anyerror!void {
 
 /// Reply after a handler returned `err` without replying.
 pub fn fail(app: *const Application, ctx: *Context, err: anyerror) !void { // internal
-    ctx.response.dropBodyHeaders();
-    if (err != error.OutOfMemory and app.config.diagnostics) return @import("diagnostics.zig").failure(ctx, err);
+    if (err != error.OutOfMemory and app.config.diagnostics) {
+        ctx.response.dropBodyHeaders();
+        return @import("diagnostics.zig").failure(ctx, err);
+    }
     try refuse(app, ctx, if (err == error.OutOfMemory) .service_unavailable else .internal_server_error);
 }
 
 /// Reply in the place of a handler, through the application's `onError` hook if it has one.
 pub fn refuse(app: *const Application, ctx: *Context, status: http.Status) !void { // internal
     const res = ctx.response;
+    if (status == .internal_server_error or status == .service_unavailable) res.dropBodyHeaders();
     ctx.status = status;
     ctx.dispatched = true;
     if (app.error_handler) |hook| {
         hook(ctx) catch |err| {
             if (res.committed or res.deferred) return err;
             std.log.warn("error handler failed on request {d}: {t}", .{ ctx.request_id, err });
-            res.dropBodyHeaders();
         };
         if (res.committed or res.deferred) return;
+        res.dropBodyHeaders();
     }
     try res.send(status, status.phrase().?);
 }

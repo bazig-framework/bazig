@@ -6,8 +6,8 @@
 - **Cookies:** a reply carries every cookie set on it. Before, a second `setCookie` silently dropped the first, so a flash message set after signing in lost the session. `bazig.testing.Browser` keeps them all too.
 - **Headers:** `ctx.setHeader` adds a header to any reply, also from middleware, and can override the defaults of an HTML page such as `cache-control`.
 - **Error replies:** `app.onError` replaces the plain 404, 405, 500 and 503. New API projects reply with problem details and Journal shows its own 404 page.
-- **Other origins:** `app.cors` lets browsers call an API from listed origins and answers their preflight requests.
-- **Files:** `sendFile` answers `If-None-Match` and single byte ranges, so downloads resume and videos seek.
+- **Other origins:** `app.cors` lets browsers call an API from listed origins and answers their preflight requests. Public APIs configured with `*` send the same wildcard header even without an `Origin` header so caches can reuse the reply.
+- **Files:** `sendFile` answers `If-None-Match` and single byte ranges, so downloads resume and videos seek. A 304 reply respects the request's keep-alive setting.
 - **PostgreSQL:** a float parameter with a very large or very small value, such as `1e300`, no longer stops the program.
 - **Database TLS:** `sslmode=require` and `verify-full` connect to MySQL and MariaDB. Before, every TLS connection to a server that asks for an optional client certificate failed, as these do by default. A server can no longer stop the program with an oversized TLS signature. `verify-full` refuses a certificate issued by one that is not a certificate authority, which Zig 0.17.1 accepts. Redis and SMTP use the same client and gain the same checks.
 - **S3 and webhooks:** https refuses a certificate that no certificate authority issued, which Zig 0.17.1 accepts. Both now take a `services.HttpClient`, which has the API of `std.http.Client`.

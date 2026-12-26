@@ -49,6 +49,19 @@ fn renewed(ctx: *b.Context) !void {
     try asset(ctx);
 }
 
+fn directCookie(ctx: *b.Context) !void {
+    try ctx.response.sendWithHeaders(.ok, "hi", "text/plain", &.{.{ .name = "Set-Cookie", .value = "language=fr" }});
+}
+
+fn streamedCookie(ctx: *b.Context) !void {
+    var buf: [64]u8 = undefined;
+    var body = try ctx.response.beginWithHeaders(.ok, "text/plain", &buf, &.{
+        .{ .name = "cache-control", .value = "public, private=\"x-metadata\"" },
+        .{ .name = "set-cookie", .value = "language=fr" },
+    });
+    try body.end();
+}
+
 fn privately(ctx: *b.Context) !void {
     try ctx.setCookie("session=abc; Path=/");
     try ctx.setHeader("cache-control", "private, max-age=60");
@@ -64,6 +77,8 @@ test "headers set by middleware reach every kind of reply with one clear winner"
     try app.get("/compressed", compressed);
     try app.get("/asset", asset);
     try app.get("/renewed", renewed);
+    try app.get("/direct", directCookie);
+    try app.get("/streamed-cookie", streamedCookie);
     try app.get("/privately", privately);
     app.finalize();
     const client = b.testing.Client.init(&app, t.allocator, t.io);
@@ -74,6 +89,8 @@ test "headers set by middleware reach every kind of reply with one clear winner"
         .{ "/compressed", "public, max-age=60" },
         .{ "/asset", "public, immutable" },
         .{ "/renewed", "no-store" }, // A shared cache must never keep a session cookie.
+        .{ "/direct", "no-store" },
+        .{ "/streamed-cookie", "no-store" },
         .{ "/privately", "private, max-age=60" },
     }) |case| {
         errdefer std.debug.print("path {s}\n", .{case[0]});
@@ -160,7 +177,10 @@ fn boom(ctx: *b.Context) !void {
     return error.Confidential;
 }
 
-fn silent(_: *b.Context) !void {}
+fn silent(ctx: *b.Context) !void {
+    try ctx.setHeader("content-encoding", "gzip");
+    try ctx.setHeader("cache-control", "public, max-age=60");
+}
 
 fn exhaust(ctx: *b.Context) !void {
     _ = try ctx.allocator().alloc(u8, 1 << 20);
@@ -202,9 +222,9 @@ test "one error hook replaces every plain error reply and may fail safely" {
                 try t.expect(std.mem.find(u8, res.body, try std.fmt.bufPrint(&buf, "\"code\":\"{s}\"", .{case[4]})) != null);
             } else try res.expectBody(case[3]);
             try expectHeader(&res, "allow", if (case[2] == .method_not_allowed) "GET, HEAD" else null);
+            try expectHeader(&res, "content-encoding", null);
+            if (case[2] == .internal_server_error) try expectHeader(&res, "cache-control", "no-store");
             if (std.mem.eql(u8, case[1], "/boom") and case[0] == .GET) {
-                try expectHeader(&res, "content-encoding", null);
-                try expectHeader(&res, "cache-control", "no-store");
                 try expectHeader(&res, "referrer-policy", "no-referrer");
                 try expectHeader(&res, "set-cookie", "session=abc; Path=/");
             }
@@ -290,13 +310,16 @@ test "a public API allows any origin without credentials" {
     var app = try b.Application.init(t.allocator, .{});
     defer app.deinit();
     try app.cors(.{ .origins = &.{"*"} });
-    try app.get("/", page);
+    try app.get("/", asset);
     app.finalize();
-    var res = try b.testing.Client.init(&app, t.allocator, t.io).request(.GET, "/", "", &.{.{ .name = "Origin", .value = "https://any.example" }});
-    defer res.deinit();
-    try expectHeader(&res, "access-control-allow-origin", "*");
-    try expectHeader(&res, "access-control-allow-credentials", null);
-    try expectHeader(&res, "vary", null);
+    const client = b.testing.Client.init(&app, t.allocator, t.io);
+    for ([_][]const Header{ &.{}, &.{.{ .name = "Origin", .value = "https://any.example" }} }) |headers| {
+        var res = try client.request(.GET, "/", "", headers);
+        defer res.deinit();
+        try expectHeader(&res, "access-control-allow-origin", "*");
+        try expectHeader(&res, "access-control-allow-credentials", null);
+        try expectHeader(&res, "vary", null);
+    }
 }
 
 const Files = struct {
@@ -367,6 +390,11 @@ test "files answer byte ranges and revalidation" {
         try expectHeader(&res, "content-range", null);
         try expectHeader(&res, "cache-control", "public, max-age=60");
     }
+    var cached = try client.raw(.GET, "GET /a.txt HTTP/1.1\r\nHost: t\r\nIf-None-Match: *\r\n\r\n");
+    defer cached.deinit();
+    try cached.expectStatus(.not_modified);
+    try expectHeader(&cached, "connection", null);
+    try expectHeader(&cached, "content-length", null);
     try tmp.dir.writeFile(t.io, .{ .sub_path = "a.txt", .data = "changed" });
     var changed = try client.request(.GET, "/a.txt", "", &.{.{ .name = "If-None-Match", .value = tag }});
     defer changed.deinit();

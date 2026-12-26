@@ -125,6 +125,16 @@ pub fn urlSegment(out: *Writer, value: anytype, comptime loc: Bytes) Writer.Erro
     }
 }
 
+/// `urlSegment` for a value directly after a leading `/` with more text behind it. An empty value
+/// returns `error.InvalidUrl`, because `//` would start a host name.
+pub fn rootSegment(out: *Writer, value: anytype, comptime loc: Bytes) UrlError!void {
+    switch (@typeInfo(@TypeOf(value))) {
+        .int, .comptime_int => {},
+        else => if (text(&value, loc, "URL segment text or integer").len == 0) return error.InvalidUrl,
+    }
+    try urlSegment(out, value, loc);
+}
+
 fn validHttpOrRelativeUrl(bytes: Bytes) bool {
     if (bytes.len == 0 or std.mem.startsWith(u8, bytes, "//")) return false;
     for (bytes) |c| if (c <= ' ' or c == 0x7f or c == '\\') return false;

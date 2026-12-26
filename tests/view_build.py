@@ -75,6 +75,18 @@ test "render a page" {
         self.assertIn("included from", log)
         self.assertIn("page.bz.html:1:1", log)
 
+        # A folder notices views and includes added after the first build.
+        build = (app / "build.zig").read_text(encoding="utf-8")
+        build = build.replace('views.compile(b.path("page.bz.html"));', 'views.folder("pages").get("page");')
+        build = build.replace('    page.addImport("card", views.compile(b.path("card.bz.html")));\n', "")
+        (app / "build.zig").write_text(build, encoding="utf-8")
+        (app / "pages/parts").mkdir(parents=True)
+        (app / "pages/page.bz.html").write_text("<p>{{ title }}</p>", encoding="utf-8")
+        self.run_build(app)
+        (app / "pages/parts/note.bz.html").write_text("Bazig", encoding="utf-8")
+        (app / "pages/page.bz.html").write_text("<p>@include(parts_note, title)</p>", encoding="utf-8")
+        self.run_build(app)
+
     def test_incremental_build(self):
         self.page.write_bytes((ROOT / "tests/views/page.bz.html").read_bytes())
         self.assertRegex(self.build(ok=True), r"run exe bazig-viewc .* success")

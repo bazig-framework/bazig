@@ -91,12 +91,7 @@ fn warnVersionMismatch(init: std.process.Init) void {
         }
     } else {
         if (quotedAfter(after[url_at..])) |url| {
-            if (std.mem.find(u8, url, "/v")) |v_at| {
-                const start = v_at + 2;
-                var end = start;
-                while (end < url.len and (std.ascii.isDigit(url[end]) or url[end] == '.')) end += 1;
-                if (end > start) project_version = url[start..end];
-            }
+            project_version = versionFromUrl(url);
         }
     }
     if (project_version) |ver| {
@@ -104,6 +99,21 @@ fn warnVersionMismatch(init: std.process.Init) void {
             std.debug.print("bazig: warning: CLI version {s} differs from project Bazig version {s}\n", .{ bazig.version, ver });
         }
     }
+}
+
+fn versionFromUrl(url: []const u8) ?[]const u8 {
+    var found: ?[]const u8 = null;
+    var pos: usize = 0;
+    while (std.mem.findPos(u8, url, pos, "/v")) |v_at| {
+        const start = v_at + 2;
+        pos = start;
+        if (start >= url.len or !std.ascii.isDigit(url[start])) continue;
+        var end = start;
+        while (end < url.len and (std.ascii.isDigit(url[end]) or url[end] == '.')) end += 1;
+        const ver = std.mem.trimEnd(u8, url[start..end], ".");
+        if (std.mem.findScalar(u8, ver, '.') != null) found = ver;
+    }
+    return found;
 }
 
 fn quotedAfter(slice: []const u8) ?[]const u8 {

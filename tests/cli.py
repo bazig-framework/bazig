@@ -405,9 +405,14 @@ class Projects(unittest.TestCase):
         warn_res = subprocess.run([CLI, "routes"], cwd=inplace, text=True, capture_output=True, timeout=30)
         self.assertIn("differs from project Bazig version 9.9.9", warn_res.stderr)
         (inplace / "build.zig.zon").write_text(re.sub(
-            r'\.path = "[^"]+"', '.url = "https://example.org/bazig/archive/refs/tags/v8.8.8.tar.gz", .hash = "x"', zon))
+            r'\.path = "[^"]+"', '.url = "https://example.org/vendor/bazig/archive/refs/tags/v8.8.8.tar.gz", .hash = "x"', zon))
         warn_res = subprocess.run([CLI, "routes"], cwd=inplace, text=True, capture_output=True, timeout=30)
-        self.assertIn("differs from project Bazig version 8.8.8", warn_res.stderr)
+        self.assertIn("differs from project Bazig version 8.8.8\n", warn_res.stderr)
+        cli_ver = self.cli("--version").strip().split()[-1]
+        (inplace / "build.zig.zon").write_text(re.sub(
+            r'\.path = "[^"]+"', f'.url = "https://example.org/bazig/archive/refs/tags/v{cli_ver}.tar.gz", .hash = "x"', zon))
+        same_res = subprocess.run([CLI, "routes"], cwd=inplace, text=True, capture_output=True, timeout=30)
+        self.assertNotIn("differs from project Bazig version", same_res.stderr)
         self.cwd = saved_cwd
 
 

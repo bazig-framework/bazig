@@ -5,6 +5,7 @@ pub const FakeClock = @import("clock.zig").FakeClock;
 pub const Service = @import("registry.zig").Service;
 pub const Registry = @import("registry.zig").Registry;
 pub const health = @import("health.zig");
+pub const time = @import("time.zig");
 pub const correlation = @import("correlation.zig");
 pub const redacted = @import("redact.zig").redacted;
 /// `std.http.Client`, except that https refuses a certificate not issued by a certificate authority.

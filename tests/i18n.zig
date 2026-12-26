@@ -65,15 +65,60 @@ test "numbers, currency, dates and times follow locale conventions" {
     try expectFormat("-12,34\u{A0}€", lang.currency(fr, -1234, "EUR"));
     try expectFormat("¥1,050", lang.currency(en, 1050, "JPY"));
     try expectFormat("CAD\u{A0}5.00", lang.currency(en, 500, "CAD"));
+    const ca = lang.resolve("fr-CA");
+    try expectFormat("5,00\u{A0}$", lang.currency(ca, 500, "CAD"));
+    try expectFormat("5,00\u{A0}US$", lang.currency(ca, 500, "USD"));
+    try expectFormat("₹1,234.50", lang.currency(en, 123450, "INR"));
+    try expectFormat("₩5,000", lang.currency(en, 5000, "KRW"));
     try expectFormat("12/6/2026", lang.date(en, 2026, 12, 6));
     try expectFormat("06/12/2026", lang.date(fr, 2026, 12, 6));
     try expectFormat("3:04\u{A0}PM", lang.time(en, 15, 4));
     try expectFormat("12:00\u{A0}AM", lang.time(en, 0, 0));
     try expectFormat("15:04", lang.time(fr, 15, 4));
-    const ca = lang.resolve("fr-CA");
     try expectFormat("2026-12-06", lang.date(ca, 2026, 12, 6));
     const custom: Lang = .{ .formats = &.{.{ "en", .{ .date = .ymd, .date_separator = '.' } }} };
     try expectFormat("2026.12.06", custom.date(custom.resolve("en"), 2026, 12, 6));
+}
+
+test "localized dates, timezones and relative time format in the reader's language" {
+    // 2026-12-06T20:04:00Z -> 15:04 EST (UTC-5) in America/Toronto.
+    const ts: i64 = 1796587440;
+    const est = try i18n.Zone.fromRule("America/Toronto", "EST5EDT,M3.2.0,M11.1.0");
+    const lang: Lang = .{ .zone = &est };
+    const en = lang.resolve("en");
+    const fr = lang.resolve("fr");
+
+    try expectFormat("12/6/2026", lang.dateStyle(en, ts, .short));
+    try expectFormat("Dec 6, 2026", lang.dateStyle(en, ts, .medium));
+    try expectFormat("December 6, 2026", lang.dateStyle(en, ts, .long));
+    try expectFormat("Sunday, December 6, 2026", lang.dateStyle(en, ts, .full));
+    try expectFormat("3:04\u{A0}PM", lang.timeAt(en, ts));
+
+    try expectFormat("06/12/2026", lang.dateStyle(fr, ts, .short));
+    try expectFormat("6 déc. 2026", lang.dateStyle(fr, ts, .medium));
+    try expectFormat("6 décembre 2026", lang.dateStyle(fr, ts, .long));
+    try expectFormat("dimanche 6 décembre 2026", lang.dateStyle(fr, ts, .full));
+    try expectFormat("15:04", lang.timeAt(fr, ts));
+
+    // Bound translator helpers for templates.
+    const tb = lang.bind(fr);
+    try expectFormat("6 décembre 2026", tb.date(ts, .long));
+    try expectFormat("15:04", tb.time(ts));
+
+    // Relative time (past and future).
+    try expectFormat("just now", lang.ago(en, ts - 10, ts));
+    try expectFormat("5 min ago", lang.ago(en, ts - 300, ts));
+    try expectFormat("2 h ago", lang.ago(en, ts - 7200, ts));
+    try expectFormat("yesterday", lang.ago(en, ts - 86400, ts));
+    try expectFormat("3 days ago", lang.ago(en, ts - 3 * 86400, ts));
+    try expectFormat("in 2 h", lang.ago(en, ts + 7200, ts));
+
+    try expectFormat("à l'instant", tb.ago(ts - 10, ts));
+    try expectFormat("il y a 5 min", tb.ago(ts - 300, ts));
+    try expectFormat("il y a 2 h", tb.ago(ts - 7200, ts));
+    try expectFormat("hier", tb.ago(ts - 86400, ts));
+    try expectFormat("il y a 3 jours", tb.ago(ts - 3 * 86400, ts));
+    try expectFormat("dans 2 h", tb.ago(ts + 7200, ts));
 }
 
 test "regional locales fall back through their parents to the default" {

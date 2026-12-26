@@ -149,6 +149,12 @@ pub const Zone = struct {
 
     pub const utc: Zone = .{};
 
+    /// Build a static timezone from a POSIX TZ rule string (for example `"EST5EDT,M3.2.0,M11.1.0"`).
+    /// No allocations are made; `name` is borrowed.
+    pub fn fromRule(name: Bytes, posix_tz: Bytes) !Zone {
+        return .{ .name = name, .rule = try Rule.parse(posix_tz) };
+    }
+
     pub fn parse(gpa: Allocator, name: Bytes, tzif: Bytes) !Zone {
         var reader: std.Io.Reader = .fixed(tzif);
         var tz = std.Tz.parse(gpa, &reader) catch |err| return if (err == error.OutOfMemory) error.OutOfMemory else error.InvalidZone;

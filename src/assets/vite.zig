@@ -356,7 +356,8 @@ pub const ViteMount = struct {
         var digest: [32]u8 = undefined;
         std.crypto.hash.sha2.Sha256.hash(bytes, &digest, .{});
         const hex = std.fmt.bytesToHex(digest, .lower);
-        try @import("root.zig").sendPossiblyCompressed(ctx, bytes, paths.mime(path) orelse return error.InvalidAssetType, m.immutable, &hex);
+        const gpa = if (m.source == .directory) m.source.directory.allocator else std.heap.page_allocator;
+        try @import("root.zig").sendPossiblyCompressed(gpa, ctx, bytes, paths.mime(path) orelse return error.InvalidAssetType, m.immutable, &hex);
     }
 
     fn contains(m: ViteMount, path: Bytes) bool {

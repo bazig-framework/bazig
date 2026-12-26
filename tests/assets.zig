@@ -175,3 +175,25 @@ test "embedded and directory text assets serve gzip when accepted and keep disti
     try png.expectStatus(.ok);
     try t.expect(png.header("content-encoding") == null);
 }
+
+test "assets larger than request memory still compress from a directory" {
+    const js: [200 * 1024]u8 = @splat('a');
+    const list = [_]assets.Input{.{ .name = "app.js", .bytes = &js }};
+    var manifest = try assets.Manifest.init(t.allocator, &list);
+    defer manifest.deinit();
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(t.io, .{ .sub_path = manifest.entries[0].path, .data = &js });
+    const resolver = assets.Resolver{ .manifest = &manifest };
+    var state = State{ .public = .{ .resolver = resolver, .source = .{ .directory = .{ .dir = tmp.dir, .allocator = t.allocator } } } };
+    var app = try bazig.Application.init(t.allocator, .{});
+    defer app.deinit();
+    try app.provide(&state);
+    try state.public.register(&app, State.handle);
+    app.finalize();
+    var path_buf: [256]u8 = undefined;
+    var res = try bazig.testing.Client.init(&app, t.allocator, t.io).request(.GET, try resolver.url(&path_buf, "app.js"), "", &.{.{ .name = "Accept-Encoding", .value = "gzip" }});
+    defer res.deinit();
+    try res.expectStatus(.ok);
+    try t.expectEqualStrings("gzip", res.header("content-encoding").?);
+}

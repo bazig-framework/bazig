@@ -191,7 +191,7 @@ pub const Response = struct {
     }
 
     /// A failed reply keeps the headers set so far, except those that describe the body it replaces.
-    fn dropBodyHeaders(res: *Response) void {
+    pub fn dropBodyHeaders(res: *Response) void { // internal
         res.no_store = true;
         var kept: usize = 0;
         for (res.added[0..res.added_len]) |h| {
@@ -263,6 +263,19 @@ pub const Response = struct {
 
     /// All slices, including the quoted entity tag, are borrowed until return.
     pub fn sendAsset(res: *Response, bytes: []const u8, mime: []const u8, cache: []const u8, etag: []const u8) !void {
+        return res.sendAssetEncoded(bytes, mime, cache, etag, null, false);
+    }
+
+    /// Send an asset with optional `Content-Encoding` and `Vary: accept-encoding`.
+    pub fn sendAssetEncoded(
+        res: *Response,
+        bytes: []const u8,
+        mime: []const u8,
+        cache: []const u8,
+        etag: []const u8,
+        encoding: ?[]const u8,
+        vary_encoding: bool,
+    ) !void {
         const method = res.request.head.method;
         if (method != .GET and method != .HEAD) return error.InvalidMethod;
         for ([_][]const u8{ mime, cache }) |value| {
@@ -275,11 +288,23 @@ pub const Response = struct {
         try res.commit(if (match) .not_modified else .ok);
         var request = res.request.*;
         if (match) request.head.method = .HEAD;
-        var extra: Headers = undefined;
-        try request.respond(bytes, .{ .status = res.status, .extra_headers = res.headers(&extra, mime, &.{
+        var own: [4]http.Header = .{
             .{ .name = "cache-control", .value = cache },
             .{ .name = "etag", .value = etag },
-        }) });
+            undefined,
+            undefined,
+        };
+        var n: usize = 2;
+        if (encoding) |enc| {
+            own[n] = .{ .name = "content-encoding", .value = enc };
+            n += 1;
+        }
+        if (vary_encoding) {
+            own[n] = .{ .name = "vary", .value = "accept-encoding" };
+            n += 1;
+        }
+        var extra: Headers = undefined;
+        try request.respond(bytes, .{ .status = res.status, .extra_headers = res.headers(&extra, mime, own[0..n]) });
     }
 
     /// Send the first `size` bytes of `file`. A 200 reply carries an entity tag made of the
@@ -892,6 +917,8 @@ pub fn refuse(app: *const Application, ctx: *Context, status: http.Status) !void
     ctx.status = status;
     ctx.dispatched = true;
     if (app.error_handler) |hook| {
+        ctx.in_error_handler = true;
+        defer ctx.in_error_handler = false;
         hook(ctx) catch |err| {
             if (res.committed or res.deferred) return err;
             std.log.warn("error handler failed on request {d}: {t}", .{ ctx.request_id, err });
@@ -906,7 +933,7 @@ pub fn refuse(app: *const Application, ctx: *Context, status: http.Status) !void
 pub fn processWith(app: *const Application, space: *Workspace, io: std.Io, request: *http.Server.Request, stopping: ?*const std.Io.Event, link: ?*@import("sse.zig").Link, metrics: ?*@import("metrics.zig").Registry, peer: ?std.Io.net.IpAddress, defer_flush: bool, defer_hook: ?DeferHook, received: ?multipart.Upload) !bool { // internal
     defer space.reset();
     var upload = received;
-    defer if (upload) |*parsed| if (parsed.file) |*file| file.discard(io);
+    defer if (upload) |*parsed| parsed.discard(io);
     var target = request.head.target;
     var head = request.head_buffer;
     var body: []const u8 = "";
@@ -982,10 +1009,11 @@ pub fn processWith(app: *const Application, space: *Workspace, io: std.Io, reque
                     .max_bytes = l.max_bytes,
                     .field_bytes = app.config.body_bytes,
                     .temp_dir = l.temp_dir,
+                    .max_files = l.max_files,
                 }) catch |err| switch (err) {
                     error.UnsupportedMediaType => return invalid(request, .unsupported_media_type),
                     error.TooLarge => return invalid(request, .payload_too_large),
-                    error.InvalidMultipart => return invalid(request, .bad_request),
+                    error.InvalidMultipart, error.TooManyFields, error.TooManyFiles => return invalid(request, .bad_request),
                     error.OutOfMemory => return invalid(request, .service_unavailable),
                     error.ReadFailed => return invalid(request, .bad_request),
                     else => return err,
@@ -1038,6 +1066,7 @@ pub fn processWith(app: *const Application, space: *Workspace, io: std.Io, reque
         .response = &response,
         .remaining = app.middleware.items,
         .services = app.service,
+        .error_handler = app.error_handler,
         .describe = app.describe,
         .upload = if (upload) |*parsed| parsed else null,
     };

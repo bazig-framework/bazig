@@ -1,11 +1,20 @@
 const std = @import("std");
+const builtin = @import("builtin");
 const Config = @This();
+
+const is_linux = builtin.os.tag == .linux;
+const is_posix = builtin.os.tag != .windows and builtin.os.tag != .wasi;
 
 address: std.Io.net.IpAddress = .{ .ip4 = .loopback(8000) },
 workers: u16 = 8,
-/// Linux only. Zero keeps one connection per worker; otherwise must be in `workers .. 1 << 20`.
-epoll_connections: u32 = 0,
-reuse_address: bool = false,
+/// Linux only. Defaults to 4096 on Linux and 0 elsewhere; zero keeps one connection per worker,
+/// otherwise must be in `workers .. 1 << 20`.
+epoll_connections: u32 = if (is_linux) 4096 else 0,
+/// Set `SO_REUSEADDR` on listeners. Defaults to true on POSIX so clean restarts rebind while old
+/// sockets leave TIME_WAIT; false on Windows where `SO_REUSEADDR` permits port hijacking.
+reuse_address: bool = is_posix,
+/// Set `SO_REUSEPORT` on POSIX listeners so multiple processes or epoll workers can share a port.
+reuse_port: bool = false,
 header_bytes: usize = 8192,
 body_bytes: usize = 64 * 1024,
 scratch_bytes: usize = 32 * 1024,

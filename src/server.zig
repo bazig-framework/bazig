@@ -33,6 +33,8 @@ stream_loop: Io.Future(@typeInfo(@TypeOf(sse.Pool.run)).@"fn".return_type.?) = u
 metrics_listener: ?net.Server = null,
 metrics_registry: ?*Registry = null,
 metrics_owned: bool = false,
+busy_workers: std.atomic.Value(u16) = .init(0),
+warned_idle_close: std.atomic.Value(bool) = .init(false),
 
 const WorkerFuture = Io.Future(@typeInfo(@TypeOf(threadedWorker)).@"fn".return_type.?);
 const EpollFuture = if (linux) Io.Future(@typeInfo(@TypeOf(epollLoop)).@"fn".return_type.?) else void;
@@ -79,22 +81,24 @@ pub fn start(app: *const Application, io: Io) !*Server {
     var listener_open = false;
     errdefer if (listener_open) listener.deinit(io);
     if (use_epoll) {
-        const reuse_port = slots.len > 1;
-        const first = try Poll.openListener(app.config.address, app.config.reuse_address, reuse_port, connections);
+        const per_worker_socket = slots.len > 1 and app.config.reuse_port;
+        const first = try Poll.openListener(app.config.address, app.config.reuse_address, app.config.reuse_port, connections, true);
         listener = .{ .socket = .{ .handle = first.fd, .address = first.address }, .options = {} };
         listener_open = true;
         for (slots, 0..) |*slot, i| {
             slot.* = .{ .space = try Workspace.init(gpa, app.config) };
             errdefer slot.space.deinit();
             const count = connections / slots.len + @as(usize, @intFromBool(i < connections % slots.len));
-            const listen_fd = if (i == 0) first.fd else blk: {
-                const extra = try Poll.openListener(first.address, app.config.reuse_address, true, connections);
+            const listen_fd = if (i == 0 or !per_worker_socket) first.fd else blk: {
+                const extra = try Poll.openListener(first.address, app.config.reuse_address, true, connections, true);
                 break :blk extra.fd;
             };
-            errdefer if (i != 0) {
+            const owns = i != 0 and per_worker_socket;
+            errdefer if (owns) {
                 _ = std.os.linux.close(listen_fd);
             };
-            slot.poll = try Poll.init(gpa, io, count, app.config.header_ms, listen_fd, i != 0);
+            const exclusive = slots.len > 1 and !per_worker_socket;
+            slot.poll = try Poll.init(gpa, io, count, app.config.header_ms, listen_fd, owns, exclusive);
             initialized += 1;
         }
     } else {
@@ -102,7 +106,7 @@ pub fn start(app: *const Application, io: Io) !*Server {
             slot.* = .{ .space = try Workspace.init(gpa, app.config) };
             initialized += 1;
         }
-        listener = try app.config.address.listen(io, .{ .reuse_address = app.config.reuse_address });
+        listener = try openBlockingListener(io, app.config.address, app.config.reuse_address, app.config.reuse_port);
         listener_open = true;
     }
 
@@ -139,9 +143,14 @@ pub fn start(app: *const Application, io: Io) !*Server {
         .metrics_owned = owned,
     };
     if (app.config.metrics_addr) |addr| {
-        server.metrics_listener = try addr.listen(io, .{ .reuse_address = app.config.reuse_address });
+        server.metrics_listener = try openBlockingListener(io, addr, app.config.reuse_address, app.config.reuse_port);
     }
     errdefer if (server.metrics_listener) |*l| l.deinit(io);
+    for (app.routes.items) |route| if (route.stream) |limit| {
+        if (limit.max_streams > app.config.streams) {
+            std.log.warn("route {s} allows {d} streams, capped by server config.streams ({d})", .{ limit.label, limit.max_streams, app.config.streams });
+        }
+    };
     for (app.routes.items) |route| if (route.stream != null) {
         const pool = try gpa.create(sse.Pool);
         errdefer gpa.destroy(pool);
@@ -613,6 +622,7 @@ fn completeDeferred(server: *Server, slot: *Slot, poll: *Poll, tm: Poll.Timer, n
             .remaining = &.{},
             .dispatched = true,
             .services = server.app.service,
+            .error_handler = server.app.error_handler,
             .describe = server.app.describe,
         };
         const log = server.app.config.access_log;
@@ -746,7 +756,7 @@ fn serveBuffered(
                     try transport.reject(out, .payload_too_large);
                     return .close;
                 },
-                error.InvalidBody, error.InvalidMultipart => {
+                error.InvalidBody, error.InvalidMultipart, error.TooManyFields, error.TooManyFiles => {
                     try transport.reject(out, .bad_request);
                     return .close;
                 },
@@ -808,6 +818,7 @@ fn collectBody(server: *Server, poll: *Poll, e: *Poll.Entry, request: *std.http.
         .max_bytes = l.max_bytes,
         .field_bytes = cfg.body_bytes,
         .temp_dir = l.temp_dir,
+        .max_files = l.max_files,
     });
     poll.queueSlow(e, cfg.request_ms);
     return true;
@@ -1074,6 +1085,8 @@ fn threadedWorker(server: *Server, slot: *Slot) anyerror!void {
             .pool = server.streams orelse undefined,
             .socket = try server.accept() orelse return,
         };
+        _ = server.busy_workers.fetchAdd(1, .acq_rel);
+        defer _ = server.busy_workers.fetchSub(1, .release);
         defer if (!link.detached) link.socket.close(io);
         server.setThreadedDeadline(slot, server.app.config.header_ms);
         defer {
@@ -1095,6 +1108,23 @@ fn threadedWorker(server: *Server, slot: *Slot) anyerror!void {
             },
         };
         if (slot.active_deadline_ns.load(.acquire) < 0) return error.Canceled;
+    }
+}
+
+fn openBlockingListener(io: Io, addr: net.IpAddress, reuse_address: bool, reuse_port: bool) !net.Server {
+    if (linux) {
+        const bound = try Poll.openListener(addr, reuse_address, reuse_port, 4096, false);
+        return .{ .socket = .{ .handle = bound.fd, .address = bound.address }, .options = {} };
+    }
+    return addr.listen(io, .{ .reuse_address = reuse_address });
+}
+
+fn closeIfSaturated(server: *Server, request: *std.http.Server.Request, has_pipelined: bool) void {
+    if (!has_pipelined and server.busy_workers.load(.acquire) >= server.slots.len) {
+        request.head.keep_alive = false;
+        if (!server.warned_idle_close.swap(true, .acq_rel)) {
+            std.log.warn("all {d} workers busy; closing keep-alive connections after reply", .{server.slots.len});
+        }
     }
 }
 
@@ -1142,6 +1172,8 @@ fn serveThreaded(server: *Server, slot: *Slot, link: *sse.Link) !bool {
     var wire = std.http.Server.init(&in.interface, &out.interface);
     while (!server.stopping.isSet()) {
         var request = try transport.receive(&wire, server.app.config.header_bytes) orelse break;
+        const pipelined = in.interface.bufferedLen() > 0;
+        server.closeIfSaturated(&request, pipelined);
         if (!server.admit(slot)) break;
         defer server.finish(slot, out.interface.end > 0);
         if (!try transport.processWith(
@@ -1153,7 +1185,7 @@ fn serveThreaded(server: *Server, slot: *Slot, link: *sse.Link) !bool {
             if (server.streams != null) link else null,
             server.metrics_registry,
             link.socket.socket.address,
-            in.interface.bufferedLen() > 0,
+            pipelined,
             null,
             null,
         )) break;
@@ -1182,6 +1214,8 @@ fn serveThreadedTls(server: *Server, slot: *Slot, link: *sse.Link, tls_ctx: *Tls
     var wire = std.http.Server.init(&tls_in.interface, &tls_out.interface);
     while (!server.stopping.isSet()) {
         var request = try transport.receive(&wire, server.app.config.header_bytes) orelse break;
+        const pipelined = tls_in.interface.bufferedLen() > 0;
+        server.closeIfSaturated(&request, pipelined);
         if (!server.admit(slot)) break;
         defer server.finish(slot, tls_out.interface.end > 0);
         // Never pass SSE link on a TLS socket; sse.Pool writes raw plaintext.
@@ -1194,7 +1228,7 @@ fn serveThreadedTls(server: *Server, slot: *Slot, link: *sse.Link, tls_ctx: *Tls
             null,
             server.metrics_registry,
             link.socket.socket.address,
-            tls_in.interface.bufferedLen() > 0,
+            pipelined,
             null,
             null,
         )) break;

@@ -1054,3 +1054,87 @@ test "a deferred callback can read headers and compress without a request head" 
         try t.expect(std.mem.endsWith(u8, reply, case[1]));
     }
 }
+
+test "default config uses epoll on Linux, rebinds cleanly on restart, and refuses concurrent port sharing" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    const cfg: b.Config = .{};
+    try t.expect(cfg.epoll_connections > 0);
+    try t.expect(cfg.reuse_address);
+    try t.expect(!cfg.reuse_port);
+
+    var app = try b.Application.init(t.allocator, .{ .address = loopback, .workers = 2 });
+    defer app.deinit();
+    try app.get("/", hello);
+    app.finalize();
+
+    const server = try b.Server.start(&app, io);
+    const addr = server.address();
+
+    // A second server must not silently share the same port when reuse_port is false.
+    var app2 = try b.Application.init(t.allocator, .{ .address = addr, .workers = 2 });
+    defer app2.deinit();
+    try app2.get("/", hello);
+    app2.finalize();
+    try t.expectError(error.AddressInUse, b.Server.start(&app2, io));
+
+    // Three idle visitors must not stall the fourth even with only 2 workers.
+    var idle: [3]std.Io.net.Stream = undefined;
+    for (&idle) |*s| {
+        s.* = try addr.connect(io, .{ .mode = .stream });
+        try send(s.*, "GET / HTTP/1.1\r\nHost: t\r\n\r\n");
+        var rbuf: [512]u8 = undefined;
+        var in = s.reader(io, &rbuf);
+        var got: usize = 0;
+        var scratch: [512]u8 = undefined;
+        while (got < scratch.len) {
+            const chunk = try in.interface.peekGreedy(1);
+            const take = @min(chunk.len, scratch.len - got);
+            @memcpy(scratch[got..][0..take], chunk[0..take]);
+            in.interface.toss(take);
+            got += take;
+            if (std.mem.endsWith(u8, scratch[0..got], "hello")) break;
+        }
+        try t.expect(std.mem.endsWith(u8, scratch[0..got], "hello"));
+    }
+    defer for (idle) |s| s.close(io);
+
+    const fourth = try addr.connect(io, .{ .mode = .stream });
+    defer fourth.close(io);
+    try send(fourth, "GET / HTTP/1.1\r\nHost: t\r\nConnection: close\r\n\r\n");
+    try expectHello(fourth);
+
+    // Clean stop and immediate restart on the same port succeeds via SO_REUSEADDR.
+    server.deinit();
+    const restarted = try b.Server.start(&app2, io);
+    defer restarted.deinit();
+    const after = try addr.connect(io, .{ .mode = .stream });
+    defer after.close(io);
+    try send(after, "GET / HTTP/1.1\r\nHost: t\r\nConnection: close\r\n\r\n");
+    try expectHello(after);
+}
+
+test "threaded backend closes keep-alive when all workers are busy instead of stalling" {
+    var app = try b.Application.init(t.allocator, .{
+        .address = loopback,
+        .workers = 1,
+        .epoll_connections = 0,
+        .header_ms = 5000,
+    });
+    defer app.deinit();
+    try app.get("/", hello);
+    app.finalize();
+    const server = try b.Server.start(&app, io);
+    defer server.deinit();
+
+    const c1 = try server.address().connect(io, .{ .mode = .stream });
+    defer c1.close(io);
+    try send(c1, "GET / HTTP/1.1\r\nHost: t\r\n\r\n");
+    try expectHello(c1);
+
+    const start = std.Io.Timestamp.now(io, .awake);
+    const c2 = try server.address().connect(io, .{ .mode = .stream });
+    defer c2.close(io);
+    try send(c2, "GET / HTTP/1.1\r\nHost: t\r\nConnection: close\r\n\r\n");
+    try expectHello(c2);
+    try t.expect(start.untilNow(io, .awake).toMilliseconds() < 1000);
+}

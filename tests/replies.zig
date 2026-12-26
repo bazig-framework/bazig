@@ -137,6 +137,49 @@ test "setHeader refuses framing headers, injection and more than its fixed budge
     try expectHeader(&res, "x-a", "2");
 }
 
+fn formRoute(ctx: *b.Context) !void {
+    _ = try ctx.form() orelse return;
+    try ctx.text("ok");
+}
+
+fn queryRoute(ctx: *b.Context) !void {
+    _ = try ctx.queryParams() orelse return;
+    try ctx.text("ok");
+}
+
+fn frenchErrors(ctx: *b.Context) !void {
+    try ctx.text(switch (ctx.status) {
+        .bad_request => "requete invalide",
+        .unsupported_media_type => "format non pris en charge",
+        else => "erreur",
+    });
+}
+
+test "form and query refusals go through app.onError when installed" {
+    var app = try b.Application.init(t.allocator, .{});
+    defer app.deinit();
+    try app.onError(frenchErrors);
+    try app.route(.POST, "/form", formRoute);
+    try app.get("/query", queryRoute);
+    app.finalize();
+    const client = b.testing.Client.init(&app, t.allocator, t.io);
+
+    var bad_form = try client.postForm("/form", "=bad");
+    defer bad_form.deinit();
+    try bad_form.expectStatus(.bad_request);
+    try bad_form.expectBody("requete invalide");
+
+    var wrong_type = try client.postJson("/form", "{}");
+    defer wrong_type.deinit();
+    try wrong_type.expectStatus(.unsupported_media_type);
+    try wrong_type.expectBody("format non pris en charge");
+
+    var bad_query = try client.get("/query?=bad");
+    defer bad_query.deinit();
+    try bad_query.expectStatus(.bad_request);
+    try bad_query.expectBody("requete invalide");
+}
+
 fn signIn(ctx: *b.Context) !void {
     try ctx.setCookie("session=guest; Path=/");
     try ctx.setCookie("session=ada; Path=/; HttpOnly");

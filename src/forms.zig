@@ -16,6 +16,26 @@ pub const Form = struct {
         return null;
     }
 
+    pub const Values = struct {
+        fields: []const Field,
+        key: []const u8,
+        index: usize = 0,
+
+        pub fn next(it: *Values) ?[]const u8 {
+            while (it.index < it.fields.len) {
+                const field = it.fields[it.index];
+                it.index += 1;
+                if (std.mem.eql(u8, field.key, it.key)) return field.value;
+            }
+            return null;
+        }
+    };
+
+    /// Iterate every value submitted under `key` in request order.
+    pub fn all(form: Form, key: []const u8) Values {
+        return .{ .fields = form.fields, .key = key };
+    }
+
     /// Strings borrow from the form.
     pub fn decode(form: Form, comptime T: type) FormResult(T) {
         var value: T = undefined;
@@ -112,20 +132,21 @@ fn decodeComponent(gpa: std.mem.Allocator, raw: []const u8) ![]const u8 {
     return text;
 }
 
-/// Decode a body into `gpa`, normally the request allocator. Rejects more than `max_fields`
-/// fields, empty or repeated keys, malformed escapes, invalid UTF-8 and NUL bytes.
-/// Clean ASCII components may borrow `body` for its lifetime.
+/// Decode a body into `gpa`, normally the request allocator. Skips empty `&` segments per the
+/// URL standard; rejects more than `max_fields` fields (`error.TooManyFields`), empty keys,
+/// malformed escapes, invalid UTF-8 and NUL bytes. Clean ASCII components may borrow `body` for
+/// its lifetime.
 pub fn parse(gpa: std.mem.Allocator, body: []const u8) !Form {
     if (body.len == 0) return .{ .fields = &.{} };
     var stack: [max_fields]Field = undefined;
     var count: usize = 0;
     var pairs = std.mem.splitScalar(u8, body, '&');
     while (pairs.next()) |item| {
-        if (count == max_fields) return error.InvalidForm;
+        if (item.len == 0) continue;
+        if (count == max_fields) return error.TooManyFields;
         var pair = std.mem.splitScalar(u8, item, '=');
         const key = try decodeComponent(gpa, pair.first());
         if (key.len == 0) return error.InvalidForm;
-        for (stack[0..count]) |prev| if (std.mem.eql(u8, prev.key, key)) return error.InvalidForm;
         stack[count] = .{ .key = key, .value = try decodeComponent(gpa, pair.rest()) };
         count += 1;
     }

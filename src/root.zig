@@ -27,8 +27,9 @@ pub const testing = @import("testing.zig");
 
 pub const RequestLog = Config.RequestLog;
 
-pub const Form = @import("forms.zig").Form;
-pub const FormResult = @import("forms.zig").FormResult;
+pub const forms = @import("forms.zig");
+pub const Form = forms.Form;
+pub const FormResult = forms.FormResult;
 pub const Problem = @import("validation.zig").Problem;
 pub const validation = @import("validation.zig");
 
@@ -44,3 +45,4 @@ pub const shutdown = @import("shutdown.zig");
 
 pub const multipart = @import("multipart.zig");
 pub const Upload = multipart.Upload;
+pub const compress = @import("compress.zig");

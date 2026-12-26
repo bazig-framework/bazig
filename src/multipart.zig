@@ -11,18 +11,35 @@ const private_dir: Io.Dir.Permissions = if (Io.File.Permissions.has_executable_b
 pub const Limits = struct {
     max_bytes: u64,
     temp_dir: []const u8,
+    max_files: usize = 1,
 };
 
 pub const Options = struct {
     max_bytes: u64,
     field_bytes: usize,
     temp_dir: []const u8,
+    max_files: usize = 1,
 };
 
 /// Slices live in request storage.
 pub const Upload = struct {
     form: forms.Form,
-    file: ?File,
+    file: ?File = null,
+    files: []File = &.{},
+
+    /// Delete every file that was not kept via `File.keep`.
+    pub fn discard(upload: *Upload, io: Io) void {
+        if (upload.files.len > 0) {
+            if (upload.file) |*first| {
+                if (first.kept) upload.files[0].kept = true;
+                if (upload.files[0].kept) first.kept = true;
+            }
+            for (upload.files) |*f| f.discard(io);
+            if (upload.file) |*first| first.kept = true;
+        } else if (upload.file) |*first| {
+            first.discard(io);
+        }
+    }
 };
 
 pub const File = struct {
@@ -113,7 +130,8 @@ pub const Parser = struct { // internal
     sink: Sink = .discard,
     field_bytes: usize = 0,
     fields: std.ArrayList(forms.Field) = .empty,
-    file: ?File = null,
+    files: std.ArrayList(File) = .empty,
+    active_file: ?usize = null,
 
     pub fn init(io: Io, gpa: std.mem.Allocator, content_type: []const u8, options: Options) !Parser { // internal
         const separator = boundary(content_type) orelse return error.UnsupportedMediaType;
@@ -125,13 +143,15 @@ pub const Parser = struct { // internal
     /// Delete an unfinished upload. Fields belong to `gpa`.
     pub fn deinit(p: *Parser) void { // internal
         p.closeSink();
-        if (p.file) |*file| file.discard(p.io);
-        p.file = null;
+        for (p.files.items) |*file| file.discard(p.io);
+        p.files.clearRetainingCapacity();
+        p.active_file = null;
     }
 
     fn closeSink(p: *Parser) void {
         if (p.sink == .file) p.sink.file.close(p.io);
         p.sink = .discard;
+        p.active_file = null;
     }
 
     /// Parse until `reader` has no more input.
@@ -142,11 +162,17 @@ pub const Parser = struct { // internal
         };
     }
 
-    /// The caller takes over the file.
+    /// The caller takes over the files.
     pub fn finish(p: *Parser) !Upload { // internal
         if (p.state != .epilogue) return error.InvalidMultipart;
-        defer p.file = null;
-        return .{ .form = .{ .fields = p.fields.items }, .file = p.file };
+        const files = p.files.items;
+        p.files = .empty;
+        p.active_file = null;
+        return .{
+            .form = .{ .fields = p.fields.items },
+            .file = if (files.len > 0) files[0] else null,
+            .files = files,
+        };
     }
 
     fn consume(p: *Parser, reader: *Io.Reader, n: usize) !void {
@@ -250,14 +276,24 @@ pub const Parser = struct { // internal
         p.state = .data;
         if (p.part.filename) |filename| {
             if (filename.len == 0) return;
-            if (p.file != null) return error.InvalidMultipart;
+            if (p.files.items.len >= p.options.max_files) return error.TooManyFiles;
             const handle, const path = try createTemp(p.io, p.gpa, p.options.temp_dir);
+            errdefer {
+                handle.close(p.io);
+                Io.Dir.cwd().deleteFile(p.io, path) catch {};
+            }
+            try p.files.append(p.gpa, .{
+                .field = name,
+                .filename = filename,
+                .content_type = p.part.content_type orelse "application/octet-stream",
+                .size = 0,
+                .path = path,
+            });
             p.sink = .{ .file = handle };
-            p.file = .{ .field = name, .filename = filename, .content_type = p.part.content_type orelse "application/octet-stream", .size = 0, .path = path };
+            p.active_file = p.files.items.len - 1;
             return;
         }
-        for (p.fields.items) |field| if (std.mem.eql(u8, field.key, name)) return error.InvalidMultipart;
-        if (p.fields.items.len == forms.max_fields) return error.InvalidMultipart;
+        if (p.fields.items.len == forms.max_fields) return error.TooManyFields;
         p.sink = .{ .field = .empty };
     }
 
@@ -283,8 +319,9 @@ pub const Parser = struct { // internal
                 try list.appendSlice(p.gpa, bytes);
             },
             .file => |handle| {
-                try handle.writePositionalAll(p.io, bytes, p.file.?.size);
-                p.file.?.size += bytes.len;
+                const file = &p.files.items[p.active_file.?];
+                try handle.writePositionalAll(p.io, bytes, file.size);
+                file.size += bytes.len;
             },
         }
     }

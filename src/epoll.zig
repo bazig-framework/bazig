@@ -33,7 +33,6 @@ wake_fd: i32,
 timer_fd: i32,
 listen_fd: i32,
 owns_listen: bool,
-exclusive_listen: bool = false,
 io: Io,
 gpa: std.mem.Allocator,
 entries: []Entry,
@@ -292,7 +291,7 @@ pub fn openListener(address: net.IpAddress, reuse_address: bool, reuse_port: boo
     return .{ .fd = fd, .address = bound };
 }
 
-pub fn init(gpa: std.mem.Allocator, io: Io, count: usize, header_ms: u32, listen_fd: i32, owns_listen: bool, exclusive_listen: bool) !Poll {
+pub fn init(gpa: std.mem.Allocator, io: Io, count: usize, header_ms: u32, listen_fd: i32, owns_listen: bool) !Poll {
     const entries = try @import("workspace.zig").reserve(gpa, Entry, count);
     errdefer gpa.free(entries);
     const out_buf = try gpa.alloc(u8, 64 * 1024);
@@ -320,10 +319,7 @@ pub fn init(gpa: std.mem.Allocator, io: Io, count: usize, header_ms: u32, listen
     if (linux.errno(linux.epoll_ctl(ep_fd, linux.EPOLL.CTL_ADD, timer_fd, &timer_ev)) != .SUCCESS)
         return error.EpollRegistrationFailed;
 
-    var listen_ev: linux.epoll_event = .{
-        .events = linux.EPOLL.IN | (if (exclusive_listen) @as(u32, linux.EPOLL.EXCLUSIVE) else 0),
-        .data = .{ .ptr = listen_tag },
-    };
+    var listen_ev: linux.epoll_event = .{ .events = linux.EPOLL.IN, .data = .{ .ptr = listen_tag } };
     if (linux.errno(linux.epoll_ctl(ep_fd, linux.EPOLL.CTL_ADD, listen_fd, &listen_ev)) != .SUCCESS)
         return error.EpollRegistrationFailed;
 
@@ -333,7 +329,6 @@ pub fn init(gpa: std.mem.Allocator, io: Io, count: usize, header_ms: u32, listen
         .timer_fd = timer_fd,
         .listen_fd = listen_fd,
         .owns_listen = owns_listen,
-        .exclusive_listen = exclusive_listen,
         .io = io,
         .gpa = gpa,
         .entries = entries,
@@ -548,15 +543,6 @@ pub fn acceptBurst(p: *Poll, now_ns: i64) void {
 }
 
 fn watchListener(p: *Poll, on: bool) void {
-    if (p.exclusive_listen) {
-        if (on) {
-            var ev: linux.epoll_event = .{ .events = linux.EPOLL.IN | linux.EPOLL.EXCLUSIVE, .data = .{ .ptr = listen_tag } };
-            _ = linux.epoll_ctl(p.fd, linux.EPOLL.CTL_ADD, p.listen_fd, &ev);
-        } else {
-            _ = linux.epoll_ctl(p.fd, linux.EPOLL.CTL_DEL, p.listen_fd, null);
-        }
-        return;
-    }
     var ev: linux.epoll_event = .{ .events = if (on) linux.EPOLL.IN else 0, .data = .{ .ptr = listen_tag } };
     _ = linux.epoll_ctl(p.fd, linux.EPOLL.CTL_MOD, p.listen_fd, &ev);
 }

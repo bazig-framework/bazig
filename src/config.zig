@@ -11,7 +11,7 @@ workers: u16 = 8,
 epoll_connections: u32 = if (is_linux) 4096 else 0,
 /// Linux enables `SO_REUSEADDR` for immediate restarts. Other targets default to exclusive binding.
 reuse_address: bool = is_linux,
-/// Share a listener port. On POSIX outside Linux, Zig sets both reuse flags together where supported.
+/// Share a listener port with other servers. On POSIX outside Linux, Zig sets both reuse flags together where supported.
 reuse_port: bool = false,
 header_bytes: usize = 8192,
 body_bytes: usize = 64 * 1024,

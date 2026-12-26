@@ -31,3 +31,12 @@ pub fn mime(name: []const u8) ?[]const u8 {
     inline for (types) |pair| if (std.ascii.eqlIgnoreCase(ext, pair[0])) return pair[1];
     return null;
 }
+
+pub fn compressible(content_type: []const u8) bool {
+    return std.mem.startsWith(u8, content_type, "text/") or
+        std.mem.startsWith(u8, content_type, "application/json") or
+        std.mem.startsWith(u8, content_type, "application/manifest+json") or
+        std.mem.startsWith(u8, content_type, "application/javascript") or
+        std.mem.startsWith(u8, content_type, "application/wasm") or
+        std.mem.startsWith(u8, content_type, "image/svg+xml");
+}

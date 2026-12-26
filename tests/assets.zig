@@ -55,6 +55,10 @@ test "register only manifest routes and distinguish fingerprints from ordinary a
     defer css.deinit();
     try css.expectBody("body{}");
     try t.expectEqualStrings("public, max-age=31536000, immutable", css.header("cache-control").?);
+    try t.expect(manifest.entries[0].etag != null);
+    var revalidated = try client.request(.GET, try resolver.url(&path, "css/app.css"), "", &.{.{ .name = "If-None-Match", .value = css.header("etag").? }});
+    defer revalidated.deinit();
+    try revalidated.expectStatus(.not_modified);
     var plain = try client.get("/build/robots.txt");
     defer plain.deinit();
     try t.expectEqualStrings("no-cache", plain.header("cache-control").?);
@@ -106,4 +110,55 @@ test "a Node-free app builds, loads and serves filesystem assets with revalidati
     var missing = try client.get(url);
     defer missing.deinit();
     try missing.expectStatus(.not_found);
+}
+
+test "embedded and directory text assets serve gzip when accepted and keep distinct ETags" {
+    const line = "body { margin: 0; padding: 0; color: #222; background: #fff; }\n";
+    const big_css = line ++ line ++ line ++ line ++ line ++ line ++ line ++ line ++ line ++ line ++ line ++ line;
+    const png_chunk = "\x89PNG0123456789abcdef";
+    const big_png = png_chunk ++ png_chunk ++ png_chunk ++ png_chunk ++ png_chunk ++ png_chunk ++ png_chunk ++ png_chunk ++ png_chunk ++ png_chunk ++ png_chunk ++ png_chunk ++ png_chunk ++ png_chunk ++ png_chunk;
+    const enc_inputs = [_]assets.Input{
+        .{ .name = "css/big.css", .bytes = big_css },
+        .{ .name = "img/pic.png", .bytes = big_png },
+    };
+    var manifest = try assets.Manifest.init(t.allocator, &enc_inputs);
+    defer manifest.deinit();
+    const resolver = assets.Resolver{ .manifest = &manifest };
+    var state = State{ .public = .{ .resolver = resolver, .source = .{ .embedded = &enc_inputs } } };
+    var app = try bazig.Application.init(t.allocator, .{});
+    defer app.deinit();
+    try app.provide(&state);
+    try state.public.register(&app, State.handle);
+    app.finalize();
+    const client = bazig.testing.Client.init(&app, t.allocator, t.io);
+    var path_buf: [256]u8 = undefined;
+    const css_url = try resolver.url(&path_buf, "css/big.css");
+
+    var plain = try client.get(css_url);
+    defer plain.deinit();
+    try plain.expectStatus(.ok);
+    try t.expect(plain.header("content-encoding") == null);
+    try plain.expectBody(big_css);
+
+    var gz = try client.request(.GET, css_url, "", &.{.{ .name = "Accept-Encoding", .value = "gzip" }});
+    defer gz.deinit();
+    try gz.expectStatus(.ok);
+    try t.expectEqualStrings("gzip", gz.header("content-encoding").?);
+    try t.expectEqualStrings("accept-encoding", gz.header("vary").?);
+    try t.expect(gz.body.len < big_css.len);
+    try t.expect(!std.mem.eql(u8, plain.header("etag").?, gz.header("etag").?));
+
+    var not_mod = try client.request(.GET, css_url, "", &.{
+        .{ .name = "Accept-Encoding", .value = "gzip" },
+        .{ .name = "If-None-Match", .value = gz.header("etag").? },
+    });
+    defer not_mod.deinit();
+    try not_mod.expectStatus(.not_modified);
+
+    // Already-compressed binary assets are not re-compressed.
+    const png_url = try resolver.url(&path_buf, "img/pic.png");
+    var png = try client.request(.GET, png_url, "", &.{.{ .name = "Accept-Encoding", .value = "gzip" }});
+    defer png.deinit();
+    try png.expectStatus(.ok);
+    try t.expect(png.header("content-encoding") == null);
 }

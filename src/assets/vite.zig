@@ -355,8 +355,8 @@ pub const ViteMount = struct {
         if (bytes.len > m.max_bytes) return error.AssetTooLarge;
         var digest: [32]u8 = undefined;
         std.crypto.hash.sha2.Sha256.hash(bytes, &digest, .{});
-        const tag = "\"" ++ std.fmt.bytesToHex(digest, .lower) ++ "\"";
-        try ctx.response.sendAsset(bytes, paths.mime(path) orelse return error.InvalidAssetType, m.immutable, tag);
+        const hex = std.fmt.bytesToHex(digest, .lower);
+        try @import("root.zig").sendPossiblyCompressed(ctx, bytes, paths.mime(path) orelse return error.InvalidAssetType, m.immutable, &hex);
     }
 
     fn contains(m: ViteMount, path: Bytes) bool {

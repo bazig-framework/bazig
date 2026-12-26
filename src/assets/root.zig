@@ -81,9 +81,10 @@ pub const Mount = struct {
         const prefix = m.resolver.prefix;
         if (!std.mem.startsWith(u8, ctx.route.path, prefix)) return error.MissingAsset;
         const path = ctx.route.path[prefix.len..];
-        const name = for (m.resolver.manifest.entries) |entry| {
-            if (std.mem.eql(u8, path, entry.path)) break entry.name;
+        const entry = for (m.resolver.manifest.entries) |item| {
+            if (std.mem.eql(u8, path, item.path)) break item;
         } else return error.MissingAsset;
+        const name = entry.name;
         const bytes = switch (m.source) {
             .embedded => |list| for (list) |item| {
                 if (std.mem.eql(u8, item.name, name)) break item.bytes;
@@ -98,11 +99,45 @@ pub const Mount = struct {
         };
         defer if (m.source == .directory) m.source.directory.allocator.free(bytes);
         if (bytes.len > m.max_bytes) return error.AssetTooLarge;
-        if (!Manifest.matches(name, path, bytes)) return error.AssetMismatch;
+        const content_type = mime(path) orelse return error.InvalidAssetType;
         const cache = if (std.mem.eql(u8, name, path)) m.revalidate else m.immutable;
+        if (m.source == .embedded) {
+            if (entry.etag) |tag| {
+                const can_vary = entry.gzip != null or entry.br != null;
+                if (can_vary) {
+                    const enc = bazig.compress.negotiateHead(ctx.head);
+                    if (enc == .br) if (entry.br) |b| return ctx.response.sendAssetEncoded(b, content_type, cache, entry.br_etag.?, "br", true);
+                    if (enc == .gzip or enc == .br) if (entry.gzip) |g| return ctx.response.sendAssetEncoded(g, content_type, cache, entry.gzip_etag.?, "gzip", true);
+                }
+                return ctx.response.sendAssetEncoded(bytes, content_type, cache, tag, null, can_vary);
+            }
+        }
+        if (!Manifest.matches(name, path, bytes)) return error.AssetMismatch;
         var digest: [32]u8 = undefined;
         std.crypto.hash.sha2.Sha256.hash(bytes, &digest, .{});
-        const tag = "\"" ++ std.fmt.bytesToHex(digest, .lower) ++ "\"";
-        try ctx.response.sendAsset(bytes, mime(path) orelse return error.InvalidAssetType, cache, tag);
+        const hex = std.fmt.bytesToHex(digest, .lower);
+        return sendPossiblyCompressed(ctx, bytes, content_type, cache, &hex);
     }
 };
+
+pub fn sendPossiblyCompressed(ctx: *bazig.Context, bytes: Bytes, content_type: Bytes, cache: Bytes, hex: *const [64]u8) !void { // internal
+    const paths = @import("paths.zig");
+    const want = bytes.len >= 256 and paths.compressible(content_type);
+    if (want) {
+        const enc = bazig.compress.negotiateHead(ctx.head);
+        if (enc != .none) {
+            if (bazig.compress.encode(ctx.allocator(), enc, bytes)) |res| {
+                defer res.deinit(ctx.allocator());
+                if (res.encoding != .none and res.bytes.len < bytes.len) {
+                    const ce: Bytes = if (res.encoding == .br) "br" else "gzip";
+                    var tag_buf: [74]u8 = undefined;
+                    const tag = std.fmt.bufPrint(&tag_buf, "\"{s}-{s}\"", .{ hex, ce }) catch unreachable;
+                    return ctx.response.sendAssetEncoded(res.bytes, content_type, cache, tag, ce, true);
+                }
+            } else |_| {}
+        }
+    }
+    var tag_buf: [66]u8 = undefined;
+    const tag = std.fmt.bufPrint(&tag_buf, "\"{s}\"", .{hex}) catch unreachable;
+    return ctx.response.sendAssetEncoded(bytes, content_type, cache, tag, null, want);
+}

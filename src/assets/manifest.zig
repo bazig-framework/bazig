@@ -1,5 +1,7 @@
 const std = @import("std");
-const valid = @import("paths.zig").valid;
+const bazig = @import("bazig");
+const paths = @import("paths.zig");
+const valid = paths.valid;
 const Bytes = []const u8;
 const Allocator = std.mem.Allocator;
 const Sha256 = std.crypto.hash.sha2.Sha256;
@@ -12,9 +14,18 @@ pub const Manifest = struct {
     arena: std.heap.ArenaAllocator,
     entries: []const Entry,
 
-    pub const Entry = struct { name: Bytes, path: Bytes };
+    pub const Entry = struct {
+        name: Bytes,
+        path: Bytes,
+        etag: ?Bytes = null,
+        gzip: ?Bytes = null,
+        gzip_etag: ?Bytes = null,
+        br: ?Bytes = null,
+        br_etag: ?Bytes = null,
+    };
     pub const max_entries = 4096;
     pub const max_bytes = 16 * 1024 * 1024;
+    const min_compress_bytes = 256;
 
     pub fn init(gpa: Allocator, inputs: []const Input) !Manifest {
         if (inputs.len > max_entries) return error.ManifestTooLarge;
@@ -25,13 +36,49 @@ pub const Manifest = struct {
         for (entries, inputs) |*entry, input| {
             if (!valid(input.name)) return error.InvalidPath;
             const name = try a.dupe(u8, input.name);
+            var digest: [Sha256.digest_length]u8 = undefined;
+            Sha256.hash(input.bytes, &digest, .{});
+            const hex = std.fmt.bytesToHex(digest, .lower);
             const ext = std.fs.path.extension(name);
             const dest = if (input.fingerprint)
-                try std.fmt.allocPrint(a, "{s}.{s}{s}", .{ name[0 .. name.len - ext.len], fingerprint(input.bytes), ext })
+                try std.fmt.allocPrint(a, "{s}.{s}{s}", .{ name[0 .. name.len - ext.len], hex[0..32], ext })
             else
                 name;
             if (!valid(dest)) return error.InvalidPath;
-            entry.* = .{ .name = name, .path = dest };
+            const etag = try std.fmt.allocPrint(a, "\"{s}\"", .{hex});
+            var gzip_bytes: ?Bytes = null;
+            var gzip_etag: ?Bytes = null;
+            var br_bytes: ?Bytes = null;
+            var br_etag: ?Bytes = null;
+            if (input.bytes.len >= min_compress_bytes) {
+                if (paths.mime(name)) |ct| if (paths.compressible(ct)) {
+                    if (bazig.compress.encode(gpa, .gzip, input.bytes)) |res| {
+                        defer res.deinit(gpa);
+                        if (res.encoding == .gzip and res.bytes.len < input.bytes.len) {
+                            gzip_bytes = try a.dupe(u8, res.bytes);
+                            gzip_etag = try std.fmt.allocPrint(a, "\"{s}-gzip\"", .{hex});
+                        }
+                    } else |_| {}
+                    if (bazig.compress.brotli_enabled) {
+                        if (bazig.compress.encode(gpa, .br, input.bytes)) |res| {
+                            defer res.deinit(gpa);
+                            if (res.encoding == .br and res.bytes.len < input.bytes.len) {
+                                br_bytes = try a.dupe(u8, res.bytes);
+                                br_etag = try std.fmt.allocPrint(a, "\"{s}-br\"", .{hex});
+                            }
+                        } else |_| {}
+                    }
+                };
+            }
+            entry.* = .{
+                .name = name,
+                .path = dest,
+                .etag = etag,
+                .gzip = gzip_bytes,
+                .gzip_etag = gzip_etag,
+                .br = br_bytes,
+                .br_etag = br_etag,
+            };
         }
         try sortUnique(entries);
         return .{ .arena = arena, .entries = entries };

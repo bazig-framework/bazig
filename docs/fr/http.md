@@ -1,6 +1,6 @@
 # Guide HTTP/1.1
 
-<!-- source-sha256: b60bd883a3b132c7592bcce600faa4cc2f55bdaa715f02536a87365705fe64d6 -->
+<!-- source-sha256: 15d7701aa593c34066993013645a3992febc375a5e58f5d5160bbe4f3151e623 -->
 
 ## Démarrer une application
 
@@ -42,8 +42,8 @@ Passez une structure `Config` ou utilisez `Config.fromEnv`. Les valeurs invalide
 | Champ | Défaut | Détails |
 | --- | --- | --- |
 | address | 127.0.0.1:8000 | APP_HOST accepte une adresse IP littérale. APP_PORT accepte 0 à 65535. Obtenez le port réel avec `server.address()`. |
-| workers | 8 | BAZIG_WORKERS fixe le nombre maximal de connexions actives (1 à 1024) avec le moteur par défaut, ou le nombre de réacteurs `epoll` lorsque `epoll_connections` est non nul. |
-| epoll_connections | 0 | Linux uniquement. BAZIG_EPOLL_CONNECTIONS active le multiplexage `epoll` par worker de `workers` à `1 << 20` connexions (zéro conserve une connexion par worker). |
+| workers | 8 | BAZIG_WORKERS fixe le nombre maximal de connexions actives (1 à 1024) avec le moteur à threads, ou le nombre de réacteurs `epoll` lorsque `epoll_connections` est non nul. |
+| epoll_connections | 4096 sous Linux, 0 ailleurs | Linux uniquement. BAZIG_EPOLL_CONNECTIONS fixe le nombre maximal de connexions réparties entre les réacteurs `epoll` des workers, de `workers` à `1 << 20`. Zéro sélectionne le moteur à threads, avec une connexion par worker. |
 | tls | null | Linux avec `-Dtls=openssl` uniquement. Définit `cert_file` et `key_file` au format PEM pour HTTPS direct avec ALPN HTTP/1.1, fermeture `close_notify` et rechargement à chaud des certificats. |
 | header_bytes | 8192 | De 256 octets à 1 Mio, y compris la ligne de requête et le délimitage |
 | body_bytes | 65536 | De zéro à 64 Mio, après décodage du transfert |
@@ -57,7 +57,7 @@ Passez une structure `Config` ou utilisez `Config.fromEnv`. Les valeurs invalide
 | metrics | null | `bazig.metrics.Registry` détenu par l’appelant et partagé avec les pools, les workers et les collecteurs |
 | trusted_proxies | vide | BAZIG_TRUSTED_PROXIES accepte jusqu’à 32 adresses ou blocs CIDR séparés par des virgules, par exemple `127.0.0.1, 10.0.0.0/8`. L’en-tête `X-Forwarded-For` de ces proxys est utilisé par [`ctx.clientAddress()`](#durée-de-vie-des-requêtes-et-des-réponses). Une liste vide fait ignorer l’en-tête. |
 
-Chaque worker réserve `2 * header_bytes + body_bytes + 1 + scratch_bytes` octets, auxquels s’ajoutent la tâche, la pile et le coût du transport. Dimensionnez ensemble les limites et le nombre de workers. Les threads utilisent le moteur d’E/S fourni. Prévoyez une tâche de worker par emplacement, un superviseur d’échéances partagé et les tâches de l’application hôte. Avec le moteur par défaut, chaque worker sert une connexion à la fois ; l’activation de `epoll_connections` sous Linux exécute un réacteur `epoll` par worker. Une connexion dont le corps est en cours de réception y occupe jusqu’à `body_bytes` supplémentaires, plus `scratch_bytes` sur une route d’envoi, dont le fichier est écrit directement dans `temp_dir`, et `request_ms` limite aussi le temps dont dispose un client pour lire une réponse. Les octets de réponse que la socket ne peut pas encore accepter attendent en mémoire, jusqu’à 4 Mio par connexion, puis dans un fichier déjà supprimé de `/var/tmp`, jusqu’à 1 Gio par worker ; au-delà, ou si `/var/tmp` n’est pas accessible en écriture, la connexion est fermée. `sendFile` lit les fichiers de plus de 1 Mio au rythme du client, sans recourir à ces réserves : préférez cette méthode pour les gros téléchargements et augmentez `request_ms` pour les clients lents.
+Chaque worker réserve `2 * header_bytes + body_bytes + 1 + scratch_bytes` octets, auxquels s’ajoutent la tâche, la pile et le coût du transport. Dimensionnez ensemble les limites et le nombre de workers. Les threads utilisent le moteur d’E/S fourni. Prévoyez une tâche de worker par emplacement, un superviseur d’échéances partagé et les tâches de l’application hôte. Avec le moteur à threads, chaque worker sert une connexion à la fois ; une valeur non nulle de `epoll_connections` sous Linux exécute un réacteur `epoll` par worker. Une connexion dont le corps est en cours de réception y occupe jusqu’à `body_bytes` supplémentaires, plus `scratch_bytes` sur une route d’envoi, dont le fichier est écrit directement dans `temp_dir`, et `request_ms` limite aussi le temps dont dispose un client pour lire une réponse. Les octets de réponse que la socket ne peut pas encore accepter attendent en mémoire, jusqu’à 4 Mio par connexion, puis dans un fichier déjà supprimé de `/var/tmp`, jusqu’à 1 Gio par worker ; au-delà, ou si `/var/tmp` n’est pas accessible en écriture, la connexion est fermée. `sendFile` lit les fichiers de plus de 1 Mio au rythme du client, sans recourir à ces réserves : préférez cette méthode pour les gros téléchargements et augmentez `request_ms` pour les clients lents.
 
 ## Routes et middlewares
 

@@ -4,6 +4,7 @@ import json
 import os
 import queue
 import re
+import shutil
 import socket
 import threading
 import time
@@ -89,6 +90,13 @@ class Projects(unittest.TestCase):
     def test_watch(self):
         self.cli("new", "live-app", "--api")
         self.cwd /= "live-app"
+        stale = self.cwd / "zig-out/dev-a/bin" / ("bazig-app.exe" if os.name == "nt" else "bazig-app")
+        stale.parent.mkdir(parents=True)
+        shutil.copy(CLI, stale)
+        build = self.cwd / "build.zig"
+        source = build.read_text().replace("b.installArtifact(exe);",
+                                           'b.installArtifact(exe); b.installBinFile("build.zig", "notes.txt");')
+        build.write_text(source)
         with socket.socket() as probe:
             probe.bind(("127.0.0.1", 0))
             port = probe.getsockname()[1]
@@ -115,6 +123,7 @@ class Projects(unittest.TestCase):
                         self.fail(f"Timed out waiting for {prefix}: {messages}")
                     if line is None:
                         self.fail(f"CLI exited waiting for {prefix}: {messages}")
+                    self.assertFalse(line.startswith("bazig new NAME"), "started the stale bazig-app")
                     if line.startswith(prefix):
                         return line
                     messages.append(line)
@@ -156,6 +165,10 @@ class Projects(unittest.TestCase):
                 time.sleep(5)
                 output = [events.get_nowait() for _ in range(events.qsize())]
                 self.assertFalse([line for line in output if line.startswith("http://")], output)
+                build.write_text(source.replace("b.installArtifact(exe);",
+                    'b.installArtifact(exe); b.getInstallStep().dependOn(&b.addInstallArtifact(exe, .{ .dest_sub_path = "other.exe" }).step);'))
+                wait_for("bazig: multiple executables")
+                read_post(first, "42")
             finally:
                 server.stdin.close()
                 try:
@@ -166,6 +179,7 @@ class Projects(unittest.TestCase):
                 reader.join(timeout=5)
                 server.stdout.close()
             self.assertEqual(server.returncode, 0)
+            self.assertTrue(stale.is_file())
 
     def test_auth(self):
         self.cli("new", "identity", "--auth")

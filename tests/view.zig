@@ -110,6 +110,16 @@ test "else if, slice len, loop index and for-else render cleanly" {
     try std.testing.expectEqualStrings("other|0|none", std.mem.trim(u8, out.buffered(), "\r\n"));
 }
 
+test "an empty first path segment cannot turn a link into another host" {
+    var buf: [256]u8 = undefined;
+    var out = std.Io.Writer.fixed(&buf);
+    const root_link = @import("root_link");
+    try std.testing.expectError(error.InvalidUrl, root_link.render(&out, .{ .team = @as([]const u8, ""), .page = @as([]const u8, "evil.example") }));
+    out = .fixed(&buf);
+    try root_link.render(&out, .{ .team = @as(u32, 7), .page = @as([]const u8, "") });
+    try std.testing.expectEqualStrings("<a href=\"/7/\">go</a><a href=\"/7\">team</a>", std.mem.trim(u8, out.buffered(), "\r\n"));
+}
+
 test "rich templates support prefix URLs, srcset, social tags, conditional attrs and popovertarget" {
     var buf: [2048]u8 = undefined;
     var out = std.Io.Writer.fixed(&buf);

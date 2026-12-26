@@ -12,6 +12,7 @@ pub const attribute = values.attribute;
 pub const url = values.url;
 pub const assetUrl = values.assetUrl;
 pub const urlSegment = values.urlSegment;
+pub const rootSegment = values.rootSegment;
 pub const srcset = values.srcset;
 pub const render = @import("http.zig").render;
 pub const renderCompressed = @import("http.zig").renderCompressed;

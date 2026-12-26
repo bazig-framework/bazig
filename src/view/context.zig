@@ -4,7 +4,7 @@ const Context = @This();
 const eq = std.ascii.eqlIgnoreCase;
 const spaces = " \t\n\r\x0c";
 const Error = error{UnsupportedHtml};
-pub const Output = enum { write, attribute, url, assetUrl, urlSegment, srcset };
+pub const Output = enum { write, attribute, url, assetUrl, urlSegment, rootSegment, srcset };
 
 mode: enum { text, quoted, rcdata, cond_attr, cond_attr_after } = .text,
 tag: []const u8 = "",
@@ -12,6 +12,7 @@ attr: []const u8 = "",
 quote: u8 = 0,
 empty: bool = false,
 url_prefix: bool = false,
+url_root: bool = false,
 tag_has_http_equiv: bool = false,
 tag_saw_meta_content: bool = false,
 tag_link_nav: bool = false,
@@ -70,7 +71,11 @@ pub fn output(ctx: *Context, following: []const u8) ?Output {
     }
     if (isNavUrlAttr(ctx.tag, name)) {
         if (whole) return .url;
-        if (ctx.url_prefix) return .urlSegment;
+        if (ctx.url_prefix) {
+            defer ctx.url_root = false;
+            // `/{{ a }}/{{ b }}` with an empty `a` would name the host `b`.
+            return if (ctx.url_root and !std.mem.startsWith(u8, following, &.{ctx.quote})) .rootSegment else .urlSegment;
+        }
     }
     return null;
 }
@@ -186,6 +191,7 @@ fn attributes(ctx: *Context, bytes: []const u8) Error![]const u8 {
                 ctx.mode = .quoted;
                 ctx.empty = rest.len == 0;
                 ctx.url_prefix = isNavUrlAttr(ctx.tag, ctx.attr) and safeUrlPrefix(rest);
+                ctx.url_root = rest.len == 1;
                 return "";
             };
             const val = rest[0..end];

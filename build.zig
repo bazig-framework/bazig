@@ -1342,7 +1342,7 @@ pub const ViewCompiler = struct {
 
         const Discovered = struct { name: []const u8, rel: []const u8, full: []const u8 };
         var found: std.ArrayList(Discovered) = .empty;
-        collectViews(gpa, io, root_dir, dir_path, "", &found);
+        collectViews(b, root_dir, dir_path, "", &found);
         std.mem.sort(Discovered, found.items, {}, struct {
             fn less(_: void, a: Discovered, c: Discovered) bool {
                 return std.mem.lessThan(u8, a.name, c.name);
@@ -1360,6 +1360,7 @@ pub const ViewCompiler = struct {
         }
         const deps = gpa.alloc([]const usize, found.items.len) catch @panic("OOM");
         for (found.items, deps, entries) |item, *dep_list, entry| {
+            b.dependOnFileContents(b.path(item.full)); // Its @include list wires the modules.
             const src = root_dir.readFileAlloc(io, item.rel, gpa, .limited(1024 * 1024)) catch |err|
                 std.debug.panic("cannot read view '{s}': {t}", .{ item.full, err });
             var refs: std.ArrayList(usize) = .empty;
@@ -1405,7 +1406,11 @@ pub const ViewCompiler = struct {
         marks[idx] = 2;
     }
 
-    fn collectViews(gpa: std.mem.Allocator, io: std.Io, dir: std.Io.Dir, base: []const u8, sub: []const u8, out: anytype) void {
+    fn collectViews(b: *std.Build, dir: std.Io.Dir, base: []const u8, sub: []const u8, out: anytype) void {
+        const gpa = b.allocator;
+        const io = b.graph.io;
+        // Zig caches this configuration, so a new view must invalidate it.
+        b.dependOnDirectoryContents(b.path(b.pathJoin(&.{ base, sub })));
         var it = dir.iterate();
         while (it.next(io) catch |err| std.debug.panic("cannot read views directory: {t}", .{err})) |entry| {
             if (entry.name[0] == '.') continue;
@@ -1417,7 +1422,7 @@ pub const ViewCompiler = struct {
                 var child = dir.openDir(io, entry.name, .{ .iterate = true }) catch |err|
                     std.debug.panic("cannot open views subdirectory '{s}': {t}", .{ rel, err });
                 defer child.close(io);
-                collectViews(gpa, io, child, base, rel, out);
+                collectViews(b, child, base, rel, out);
             } else if (entry.kind == .file and std.mem.endsWith(u8, entry.name, ".bz.html")) {
                 const stem = rel[0 .. rel.len - ".bz.html".len];
                 const name = gpa.dupe(u8, stem) catch @panic("OOM");

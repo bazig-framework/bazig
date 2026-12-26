@@ -2,7 +2,7 @@ const std = @import("std");
 
 pub fn generate(dir: std.Io.Dir, io: std.Io) !void {
     for ([_][]const u8{ "resources", "resources/views", "resources/lang", "resources/lang/en", "resources/lang/fr" }) |sub| {
-        try dir.createDir(io, sub, .default_dir);
+        try dir.createDirPath(io, sub);
     }
     inline for (.{
         "build.zig",

@@ -1,7 +1,7 @@
 const std = @import("std");
 
 pub fn generate(arena: std.mem.Allocator, dir: std.Io.Dir, io: std.Io, name: []const u8, db: []const u8, vue: bool, framework: ?[]const u8) !void {
-    try dir.createDir(io, "deploy", .default_dir);
+    try dir.createDirPath(io, "deploy");
     const files = .{
         .{ "deploy/Caddyfile", @embedFile("templates/deploy/Caddyfile") },
         .{ "deploy/nginx.conf", @embedFile("templates/deploy/nginx.conf") },

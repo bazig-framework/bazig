@@ -238,10 +238,35 @@ pub fn buildApp(
             return null;
         }
     }
-    const path = try std.fmt.allocPrint(init.gpa, "{s}/bin/bazig-app" ++ exe_suffix, .{prefixes[index]});
-    errdefer init.gpa.free(path);
-    try Io.Dir.cwd().access(io, path, .{});
-    return path;
+    return try findExecutable(init.gpa, io, prefixes[index], prefix_label);
+}
+
+fn findExecutable(gpa: std.mem.Allocator, io: Io, prefix: []const u8, prefix_label: []const u8) ![]u8 {
+    const bin_rel = try std.fmt.allocPrint(gpa, "{s}/bin", .{prefix});
+    defer gpa.free(bin_rel);
+    var bin_dir = Io.Dir.cwd().openDir(io, bin_rel, .{ .iterate = true }) catch |err| {
+        std.debug.print("{s}bazig: missing build output directory {s} ({t})\n", .{ prefix_label, bin_rel, err });
+        return err;
+    };
+    defer bin_dir.close(io);
+    const default_name = "bazig-app" ++ exe_suffix;
+    if (bin_dir.access(io, default_name, .{})) |_| {
+        return std.fmt.allocPrint(gpa, "{s}/{s}", .{ bin_rel, default_name });
+    } else |_| {}
+    var chosen: ?[]u8 = null;
+    errdefer if (chosen) |c| gpa.free(c);
+    var it = bin_dir.iterate();
+    while (try it.next(io)) |entry| {
+        if (entry.kind != .file or entry.name.len == 0 or entry.name[0] == '.') continue;
+        if (exe_suffix.len > 0 and !std.mem.endsWith(u8, entry.name, exe_suffix)) continue;
+        if (std.mem.endsWith(u8, entry.name, ".pdb")) continue;
+        if (chosen == null) {
+            chosen = try std.fmt.allocPrint(gpa, "{s}/{s}", .{ bin_rel, entry.name });
+        }
+    }
+    if (chosen) |path| return path;
+    std.debug.print("{s}bazig: no executable found in {s}\n", .{ prefix_label, bin_rel });
+    return error.FileNotFound;
 }
 
 pub fn serve(init: std.process.Init, flags: []const []const u8) !void {

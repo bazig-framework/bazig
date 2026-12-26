@@ -268,7 +268,7 @@ class VueSpaStarter(unittest.TestCase):
                     self.skipTest("Chromium or browser runner unavailable")
 
                 port = free_port()
-                exe = app / "zig-out/bin" / ("bazig-app.exe" if os.name == "nt" else "bazig-app")
+                exe = app / "zig-out/bin" / (f"{app.name}.exe" if os.name == "nt" else app.name)
                 env = dict(os.environ, APP_HOST="127.0.0.1", APP_PORT=str(port), APP_ENV="production")
                 with subprocess.Popen(
                     [str(exe)],

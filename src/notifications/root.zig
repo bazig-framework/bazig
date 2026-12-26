@@ -47,6 +47,13 @@ pub const Dispatcher = struct {
     mailer: ?*const mail.Mailer = null,
     /// Borrowed application default, also used by workers for jobs predating locale capture.
     default_locale: Bytes = "en",
+    /// Optional borrowed application state for `toMail` and co-hosted worker jobs.
+    context: ?*anyopaque = null,
+
+    /// Retrieve the borrowed application state stored in `context`.
+    pub fn state(d: *const Dispatcher, comptime T: type) *T {
+        return @ptrCast(@alignCast(d.context orelse @panic("dispatcher has no context")));
+    }
 
     fn selected(d: *const Dispatcher, r: Recipient) !Recipient {
         var recipient = r;
@@ -77,11 +84,53 @@ pub const Dispatcher = struct {
         for (N.via) |name| try Jobs.dispatch(backend, Job(N), .{ .notification = notification, .recipient = recipient, .channel = name, .delivery = &id }, opt);
     }
 
+    /// Queue one notification to many recipients in bounded batches (64 recipients per batch),
+    /// using multi-row SQL inserts when `backend` supports `pushBatch`.
+    pub fn queueMany(
+        d: *const Dispatcher,
+        comptime Jobs: type,
+        backend: anytype,
+        io: Io,
+        gpa: Allocator,
+        recipients: []const Recipient,
+        notification: anytype,
+        opt: jobs.Options,
+    ) !void {
+        const N = @TypeOf(notification);
+        comptime check(N);
+        try d.known(N);
+        if (recipients.len == 0 or N.via.len == 0) return;
+        const batch_recipients = 64;
+        const J = Job(N);
+        var ids: [batch_recipients][32]u8 = undefined;
+        var payloads: std.ArrayList(J.Payload) = .empty;
+        defer payloads.deinit(gpa);
+        var offset: usize = 0;
+        while (offset < recipients.len) {
+            const chunk = recipients[offset..@min(recipients.len, offset + batch_recipients)];
+            payloads.clearRetainingCapacity();
+            try payloads.ensureUnusedCapacity(gpa, chunk.len * N.via.len);
+            for (chunk, 0..) |r, i| {
+                const recipient = try d.selected(r);
+                ids[i] = deliveryId(io);
+                for (N.via) |name| {
+                    payloads.appendAssumeCapacity(.{
+                        .notification = notification,
+                        .recipient = recipient,
+                        .channel = name,
+                        .delivery = &ids[i],
+                    });
+                }
+            }
+            try Jobs.dispatchBatch(backend, J, gpa, payloads.items, opt);
+            offset += chunk.len;
+        }
+    }
+
     fn known(d: *const Dispatcher, comptime N: type) !void {
         for (N.via) |name| {
-            if (std.mem.eql(u8, name, "mail")) {
-                if (d.mailer == null) return error.UnknownChannel;
-            } else if (d.find(name) == null) return error.UnknownChannel;
+            if (std.mem.eql(u8, name, "mail")) continue;
+            if (d.find(name) == null) return error.UnknownChannel;
         }
     }
 
@@ -99,8 +148,14 @@ pub const Dispatcher = struct {
         if (std.mem.eql(u8, name, "mail")) {
             if (!@hasDecl(N, "toMail")) return error.UnknownChannel;
             const to = r.email orelse return;
-            const mailer = d.mailer orelse return error.UnknownChannel;
-            return mailer.send(gpa, io, notification.toMail(r), .{ .to = &.{to}, .id = id });
+            const mailer = d.mailer orelse return error.MissingMailer;
+            const param_types = @typeInfo(@TypeOf(N.toMail)).@"fn".param_types;
+            const message = if (param_types.len == 3) blk: {
+                const Ctx = param_types[2].?;
+                const ptr: Ctx = @ptrCast(@alignCast(d.context orelse return error.MissingContext));
+                break :blk notification.toMail(r, ptr);
+            } else notification.toMail(r);
+            return mailer.send(gpa, io, message, .{ .to = &.{to}, .id = id });
         }
         const channel = d.find(name) orelse return error.UnknownChannel;
         if (std.mem.eql(u8, name, "webhook") and r.webhook == null) return;

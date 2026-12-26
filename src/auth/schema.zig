@@ -1,6 +1,15 @@
 const db = @import("bazig_db");
 
 pub const schema: db.Migration = .{ .id = "0001_identity", .kind = .{ .schema = .{ .up = up, .down = down } } };
+pub const schema_v2: db.Migration = .{ .id = "0002_identity_email_change", .kind = .{ .schema = .{ .up = upV2, .down = downV2 } } };
+
+fn upV2(s: *db.Schema) !void {
+    try s.addColumn("auth_tokens", .string("payload", 254, .{ .nullable = true }));
+}
+
+fn downV2(s: *db.Schema) !void {
+    try s.dropColumn("auth_tokens", "payload");
+}
 
 pub fn foreign(name: []const u8, table: []const u8, nullable: bool) db.Column {
     return .bigInt(name, .{ .nullable = nullable, .references = .{ .table = table, .column = "id", .on_delete = .cascade } });

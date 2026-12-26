@@ -151,6 +151,103 @@ test "queued delivery uses one job per channel so retries never repeat other cha
     try t.expectEqual(3, backend.items.items.len);
 }
 
+test "mail notices queue without a mailer and report MissingMailer only when sending to an email" {
+    const MailOnly = struct {
+        title: []const u8,
+        pub const id = "mail.only";
+        pub const via = [_][]const u8{"mail"};
+        pub fn toMail(n: @This(), _: notifications.Recipient) PublishedMail {
+            return .{ .title = n.title };
+        }
+    };
+    const MailJobs = queue.Registry(.{notifications.Job(MailOnly)});
+    var d = notifications.Dispatcher{};
+    var backend = queue.Fake.init(t.allocator, 4, 4096);
+    defer backend.deinit();
+
+    // Queueing works even without a mailer configured on the enqueueing process.
+    try d.queue(MailJobs, &backend, t.io, ada, MailOnly{ .title = "Alert" }, .{});
+    try t.expectEqual(1, backend.items.items.len);
+
+    // Recipient without email skips mail without needing a mailer.
+    try d.send(t.allocator, t.io, .{ .id = 9 }, MailOnly{ .title = "NoEmail" });
+
+    // Delivery to a recipient with an email reports MissingMailer.
+    try t.expectError(error.MissingMailer, d.send(t.allocator, t.io, ada, MailOnly{ .title = "Alert" }));
+    var ctx = queue.Context{ .io = t.io, .allocator = t.allocator, .ptr = &d };
+    try t.expectError(error.MissingMailer, MailJobs.run(&ctx, backend.items.items[0].message));
+}
+
+test "dispatcher context reaches both app jobs and toMail" {
+    const AppState = struct {
+        base_url: []const u8,
+        ran: usize = 0,
+    };
+    const WithState = struct {
+        slug: []const u8,
+        pub const id = "alert.with_state";
+        pub const via = [_][]const u8{"mail"};
+        pub fn toMail(n: @This(), _: notifications.Recipient, app: *const AppState) PublishedMail {
+            _ = n;
+            return .{ .title = app.base_url };
+        }
+    };
+    const AppJob = struct {
+        pub const id = "app.ping";
+        pub const version = 1;
+        pub const Payload = struct {};
+        pub fn handle(ctx: *queue.Context, _: Payload) !void {
+            ctx.state(notifications.Dispatcher).state(AppState).ran += 1;
+        }
+    };
+    const MixedJobs = queue.Registry(.{ notifications.Job(WithState), AppJob });
+
+    var app_state: AppState = .{ .base_url = "https://app.example" };
+    var fake = mail.Fake.init(t.allocator, .{});
+    defer fake.deinit();
+    const mailer = mail.Mailer{ .transport = fake.transport(), .from = from };
+    var d = notifications.Dispatcher{ .mailer = &mailer, .context = &app_state };
+    var backend = queue.Fake.init(t.allocator, 4, 4096);
+    defer backend.deinit();
+
+    try d.queue(MixedJobs, &backend, t.io, ada, WithState{ .slug = "lost" }, .{});
+    try MixedJobs.dispatch(&backend, AppJob, .{}, .{});
+
+    var ctx = queue.Context{ .io = t.io, .allocator = t.allocator, .ptr = &d };
+    try MixedJobs.run(&ctx, backend.items.items[0].message);
+    try MixedJobs.run(&ctx, backend.items.items[1].message);
+    try t.expectEqual(1, fake.count(PublishedMail));
+    try t.expectEqualStrings("New: https://app.example", fake.sent.items[0].subject);
+    try t.expectEqual(1, app_state.ran);
+}
+
+test "queueMany batches recipients across multi-row SQL inserts" {
+    var raw = try sqlite.Connection.open(":memory:", .{});
+    defer raw.close();
+    var buf: [512]u8 = undefined;
+    var w: Writer = .fixed(&buf);
+    try db.migrate(raw.db(), t.allocator, &.{ queue.Sql.schema, notifications.Inbox.schema, notifications.Inbox.deliveries_schema }, .up, &w);
+    var clock = services.FakeClock.init(1000);
+    var inbox = notifications.Inbox{ .conn = raw.db(), .clock = clock.clock() };
+    const Alert = struct {
+        code: i64,
+        pub const id = "alert.city";
+        pub const via = [_][]const u8{"database"};
+    };
+    const AlertJobs = queue.Registry(.{notifications.Job(Alert)});
+    const d = notifications.Dispatcher{ .channels = &.{inbox.channel()} };
+    var q = queue.Sql{ .conn = raw.db(), .gpa = t.allocator, .io = t.io, .clock = clock.clock() };
+
+    var recipients: [130]notifications.Recipient = undefined;
+    for (&recipients, 0..) |*r, i| r.* = .{ .id = @intCast(i + 1) };
+    try d.queueMany(AlertJobs, &q, t.io, t.allocator, &recipients, Alert{ .code = 42 }, .{ .queue = "alerts" });
+
+    var rows = try raw.db().query("SELECT COUNT(*) FROM bazig_jobs WHERE queue_name = 'alerts'", &.{});
+    defer rows.deinit();
+    try t.expect(try rows.next());
+    try t.expectEqual(@as(i64, 130), try rows.int(0));
+}
+
 fn migrate(conn: db.Conn) !void {
     var out: [512]u8 = undefined;
     var w: Writer = .fixed(&out);
@@ -455,6 +552,21 @@ test "Identity account page links work in both mail formats with and without tra
             try t.expect(std.mem.indexOf(u8, sent.html.?, "href=\"https://app.example.test/settings\"") != null);
         }
     }
+
+    // Confirmation links include ?code= when link_code is enabled, including for email change.
+    identity.link_code = true;
+    identity.account_path = null;
+    identity.translations = null;
+    msg.purpose = .change_email;
+    try identity.notifier().send(msg);
+    const linked = fake.find(Identity.Mail, email).?;
+    const expected_code: [64]u8 = @splat('a');
+    var expected_url: [128]u8 = undefined;
+    const url = try std.fmt.bufPrint(&expected_url, "https://app.example.test/email-change?code={s}", .{&expected_code});
+    var expected_href: [160]u8 = undefined;
+    const href = try std.fmt.bufPrint(&expected_href, "href=\"{s}\"", .{url});
+    try t.expect(std.mem.indexOf(u8, linked.text.?, url) != null);
+    try t.expect(std.mem.indexOf(u8, linked.html.?, href) != null);
 }
 
 test "Identity translates immediate and retried codes and authenticates the recorded locale" {

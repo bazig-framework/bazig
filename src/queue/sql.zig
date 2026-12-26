@@ -102,6 +102,76 @@ fn insert(q: Sql, msg: queue.Message, opt: queue.Options, now: i64) !void {
     _ = try q.exec("INSERT INTO bazig_jobs (queue_name,job_type,job_version,payload,created_ms,ready_ms,attempts,max_attempts,lease_token,lease_until,correlation_id) VALUES (?,?,?,?,?,?,0,?,?,0,?)", &.{ text(opt.queue), text(msg.id), num(msg.version), .{ .blob = msg.bytes }, num(now), num(try std.math.add(i64, now, opt.delay_ms)), num(opt.max_attempts), text(&owner), corr });
 }
 
+/// Insert many jobs in multi-row SQL batches (up to 64 rows per statement) inside one transaction.
+pub fn pushBatch(q: Sql, items: []const queue.Message, opt: queue.Options) !void {
+    if (items.len == 0) return;
+    try opt.validate();
+    const limit = @min(65535, q.max_payload_bytes);
+    for (items) |msg| {
+        if (!queue.validName(msg.id) or msg.version == 0) return error.InvalidJob;
+        if (msg.bytes.len > limit) return error.PayloadTooLarge;
+    }
+    if (opt.unique != null) {
+        var tx = if (!q.conn.inTransaction()) try q.conn.begin() else null;
+        defer if (tx) |*t| t.deinit();
+        for (items) |msg| try q.push(msg, opt);
+        if (tx) |*t| try t.commit();
+        return;
+    }
+    const now = q.clock.wallMs();
+    const ready = try std.math.add(i64, now, opt.delay_ms);
+    const corr: db.Value = if (opt.correlation_id.len == 0) .null else text(opt.correlation_id);
+    const max_chunk = 64;
+    var tx = if (!q.conn.inTransaction()) try q.conn.begin() else null;
+    defer if (tx) |*t| t.deinit();
+    var sql_out: std.Io.Writer.Allocating = .init(q.gpa);
+    defer sql_out.deinit();
+    var owners: [max_chunk][32]u8 = undefined;
+    var params: [max_chunk * 9]db.Value = undefined;
+    var offset: usize = 0;
+    while (offset < items.len) {
+        const chunk = items[offset..@min(items.len, offset + max_chunk)];
+        sql_out.clearRetainingCapacity();
+        const w = &sql_out.writer;
+        try w.writeAll("INSERT INTO bazig_jobs (queue_name,job_type,job_version,payload,created_ms,ready_ms,attempts,max_attempts,lease_token,lease_until,correlation_id) VALUES ");
+        var p_idx: usize = 0;
+        var ph: usize = 1;
+        for (chunk, 0..) |msg, i| {
+            if (i != 0) try w.writeByte(',');
+            owners[i] = try q.token();
+            try w.writeByte('(');
+            for (0..6) |k| {
+                if (k != 0) try w.writeByte(',');
+                try q.conn.dialect.placeholder(w, ph);
+                ph += 1;
+            }
+            try w.writeAll(",0,");
+            try q.conn.dialect.placeholder(w, ph);
+            ph += 1;
+            try w.writeByte(',');
+            try q.conn.dialect.placeholder(w, ph);
+            ph += 1;
+            try w.writeAll(",0,");
+            try q.conn.dialect.placeholder(w, ph);
+            ph += 1;
+            try w.writeByte(')');
+            params[p_idx + 0] = text(opt.queue);
+            params[p_idx + 1] = text(msg.id);
+            params[p_idx + 2] = num(msg.version);
+            params[p_idx + 3] = .{ .blob = msg.bytes };
+            params[p_idx + 4] = num(now);
+            params[p_idx + 5] = num(ready);
+            params[p_idx + 6] = num(opt.max_attempts);
+            params[p_idx + 7] = text(&owners[i]);
+            params[p_idx + 8] = corr;
+            p_idx += 9;
+        }
+        try q.conn.exec(sql_out.written(), params[0..p_idx]);
+        offset += chunk.len;
+    }
+    if (tx) |*t| try t.commit();
+}
+
 fn count(q: Sql, name: Bytes, comptime condition: Bytes) !usize {
     var rows = try q.conn.query(q.statement("SELECT COUNT(*) FROM bazig_jobs WHERE queue_name=? AND " ++ condition), &.{text(name)});
     defer rows.deinit();

@@ -305,6 +305,225 @@ test "recovery takes a fixed minimum time for known and unknown addresses (SR-8)
     try t.expectEqual(2, fake.count);
 }
 
+test "deferred recovery enforces recovery_floor via deferAfter without blocking epoll" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var raw = try sqlite.Connection.open(":memory:", .{});
+    defer raw.close();
+    var buf: [512]u8 = undefined;
+    var out: std.Io.Writer = .fixed(&buf);
+    try db.migrate(raw.db(), t.allocator, &.{auth.schema}, .up, &out);
+    var fake: auth.FakeNotifier = .{};
+    var store = auth.Store{ .conn = raw.db(), .io = t.io, .gpa = t.allocator, .notifier = fake.notifier(), .recovery_floor = .fromMilliseconds(300) };
+    _ = try store.register("River", addr, pw, 10);
+
+    const Routes = struct {
+        fn done(ctx: *b.Context, _: void) !void {
+            try ctx.text("sent");
+        }
+        fn forgot(ctx: *b.Context) !void {
+            const s = try ctx.service(auth.Store);
+            try s.requestPasswordResetDeferred(ctx, addr, 20, {}, done);
+        }
+        fn fast(ctx: *b.Context) !void {
+            try ctx.text("fast");
+        }
+    };
+
+    var app = try b.Application.init(t.allocator, .{
+        .address = .{ .ip4 = .loopback(0) },
+        .workers = 1,
+        .epoll_connections = 4,
+    });
+    defer app.deinit();
+    try app.provide(&store);
+    try app.get("/forgot", Routes.forgot);
+    try app.get("/fast", Routes.fast);
+    app.finalize();
+
+    const server = try b.Server.start(&app, t.io);
+    defer server.deinit();
+
+    const slow_conn = try server.address().connect(t.io, .{ .mode = .stream });
+    defer slow_conn.close(t.io);
+    const start = std.Io.Timestamp.now(t.io, .awake);
+    var wbuf: [128]u8 = undefined;
+    var w = slow_conn.writer(t.io, &wbuf);
+    try w.interface.writeAll("GET /forgot HTTP/1.1\r\nHost: t\r\nConnection: close\r\n\r\n");
+    try w.interface.flush();
+
+    // Give epoll a brief moment to start handling /forgot and schedule its timer.
+    try t.io.sleep(.fromMilliseconds(20), .awake);
+
+    // A second visitor on the same 1-worker epoll reactor must get an immediate reply.
+    const fast_start = std.Io.Timestamp.now(t.io, .awake);
+    const fast_conn = try server.address().connect(t.io, .{ .mode = .stream });
+    defer fast_conn.close(t.io);
+    var fw = fast_conn.writer(t.io, &wbuf);
+    try fw.interface.writeAll("GET /fast HTTP/1.1\r\nHost: t\r\nConnection: close\r\n\r\n");
+    try fw.interface.flush();
+    var rbuf: [256]u8 = undefined;
+    var fr = fast_conn.reader(t.io, &rbuf);
+    const fast_reply = try fr.interface.allocRemaining(t.allocator, .limited(1024));
+    defer t.allocator.free(fast_reply);
+    try t.expect(std.mem.endsWith(u8, fast_reply, "fast"));
+    try t.expect(fast_start.untilNow(t.io, .awake).toMilliseconds() < 150);
+
+    var sr = slow_conn.reader(t.io, &rbuf);
+    const slow_reply = try sr.interface.allocRemaining(t.allocator, .limited(1024));
+    defer t.allocator.free(slow_reply);
+    try t.expect(std.mem.endsWith(u8, slow_reply, "sent"));
+    try t.expect(start.untilNow(t.io, .awake).toMilliseconds() >= 280);
+}
+
+test "guest visitor uses signed cookie without DB writes and remembered sessions throttle renewal" {
+    var raw = try sqlite.Connection.open(":memory:", .{});
+    defer raw.close();
+    var buf: [512]u8 = undefined;
+    var out: std.Io.Writer = .fixed(&buf);
+    try db.migrate(raw.db(), t.allocator, &.{auth.schema}, .up, &out);
+    var fake: auth.FakeNotifier = .{};
+    var store = auth.Store{ .conn = raw.db(), .io = t.io, .gpa = t.allocator, .notifier = fake.notifier() };
+    _ = try store.register("River", addr, pw, 10);
+    const ring = try b.keys.Keyring.parse("MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=", "");
+
+    const Svc = struct {
+        store: *auth.Store,
+        browser: auth.Browser,
+        fn visit(ctx: *b.Context) !void {
+            const s = try ctx.service(@This());
+            const sess = try s.browser.visitor(ctx, s.store.*);
+            try ctx.text(&sess.csrf);
+        }
+        fn login(ctx: *b.Context) !void {
+            const s = try ctx.service(@This());
+            const form = try ctx.form() orelse return;
+            const sess = try s.browser.current(ctx, s.store.*) orelse return error.NoSession;
+            if (!try auth.Browser.verifyCsrf(ctx, sess, form)) return;
+            try s.browser.login(ctx, s.store.*, sess, addr, pw, true);
+            try ctx.text("in");
+        }
+        fn me(ctx: *b.Context) !void {
+            const s = try ctx.service(@This());
+            const sess = try s.browser.current(ctx, s.store.*) orelse return error.NoSession;
+            try ctx.text(if (sess.user_id != null) "user" else "guest");
+        }
+    };
+    var svc: Svc = .{ .store = &store, .browser = .{ .secure = false, .keyring = &ring } };
+    var app = try b.Application.init(t.allocator, .{});
+    defer app.deinit();
+    try app.provide(&svc);
+    try app.get("/visit", Svc.visit);
+    try app.route(.POST, "/login", Svc.login);
+    try app.get("/me", Svc.me);
+    app.finalize();
+
+    // Anonymous visits must not write to the sessions table.
+    const client = b.testing.Client.init(&app, t.allocator, t.io);
+    for (0..5) |_| {
+        var r = try client.get("/visit");
+        r.deinit();
+    }
+    {
+        var rows = try raw.db().query("SELECT COUNT(*) FROM sessions", &.{});
+        defer rows.deinit();
+        try t.expect(try rows.next());
+        try t.expectEqual(@as(i64, 0), try rows.int(0));
+    }
+
+    // Stateless guest cookie round-trips CSRF into login, which writes one DB session.
+    var br = b.testing.Browser.init(&app, t.allocator, t.io);
+    defer br.deinit();
+    var v1 = try br.get("/visit");
+    defer v1.deinit();
+    try v1.expectStatus(.ok);
+    var body_buf: [128]u8 = undefined;
+    var logged = try br.postForm("/login", try std.fmt.bufPrint(&body_buf, "_csrf={s}", .{v1.body}));
+    defer logged.deinit();
+    try logged.expectStatus(.ok);
+    {
+        var rows = try raw.db().query("SELECT COUNT(*) FROM sessions", &.{});
+        defer rows.deinit();
+        try t.expect(try rows.next());
+        try t.expectEqual(@as(i64, 1), try rows.int(0));
+    }
+
+    // Immediate subsequent visit with remembered session does not re-emit Set-Cookie.
+    var me = try br.get("/me");
+    defer me.deinit();
+    try me.expectStatus(.ok);
+    try me.expectBody("user");
+    try t.expect(me.header("set-cookie") == null);
+}
+
+test "registerInTx, changePassword, email change, session list and deleteUser" {
+    var raw = try sqlite.Connection.open(":memory:", .{});
+    defer raw.close();
+    var buf: [1024]u8 = undefined;
+    var out: std.Io.Writer = .fixed(&buf);
+    try db.migrate(raw.db(), t.allocator, &.{ auth.schema, auth.schema_v2 }, .up, &out);
+    try raw.db().script("CREATE TABLE profiles(user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE, bio TEXT NOT NULL);");
+    var fake: auth.FakeNotifier = .{};
+    const store = auth.Store{ .conn = raw.db(), .io = t.io, .gpa = t.allocator, .notifier = fake.notifier() };
+
+    // Rolled-back outer transaction leaves neither user nor profile.
+    {
+        var tx = try raw.db().begin();
+        defer tx.deinit();
+        const reg = try store.registerInTx("Atomic", "atomic@example.org", pw, 10);
+        try raw.db().exec("INSERT INTO profiles(user_id, bio) VALUES(?, ?)", &.{ .{ .int = reg.id }, .{ .text = "hi" } });
+    }
+    try t.expectError(error.InvalidCredentials, store.authenticate("atomic@example.org", pw));
+
+    // Committed outer transaction inserts both atomically.
+    const uid = blk: {
+        var tx = try raw.db().begin();
+        defer tx.deinit();
+        const reg = try store.registerInTx("Atomic", "atomic@example.org", pw, 10);
+        try raw.db().exec("INSERT INTO profiles(user_id, bio) VALUES(?, ?)", &.{ .{ .int = reg.id }, .{ .text = "hi" } });
+        try tx.commit();
+        try store.notifier.send(reg.message);
+        break :blk reg.id;
+    };
+
+    // Sessions list & individual revocation.
+    const s1 = try store.issue(null, uid, true, 20);
+    const s2 = try store.issue(null, uid, false, 21);
+    const list1 = try store.sessions(uid, t.allocator, 22, s1.session);
+    defer t.allocator.free(list1);
+    try t.expectEqual(@as(usize, 2), list1.len);
+    var other_id: i64 = 0;
+    var current_count: usize = 0;
+    for (list1) |info| {
+        if (info.current) current_count += 1 else other_id = info.id;
+    }
+    try t.expectEqual(@as(usize, 1), current_count);
+    try t.expect(try store.revokeSession(uid, other_id));
+    try t.expect(try store.find(&s2.token, 23) == null);
+    try t.expect(try store.find(&s1.token, 23) != null);
+
+    // Password change verifies old password, keeps current session, revokes other sessions and API tokens.
+    const s3 = try store.issue(null, uid, false, 24);
+    const tok = try store.createToken(uid, null, null);
+    try t.expectError(error.InvalidCredentials, store.changePassword(uid, "wrong password", "brand new secret", s1.session));
+    try store.changePassword(uid, pw, "brand new secret", s1.session);
+    try t.expectEqual(uid, try store.authenticate("atomic@example.org", "brand new secret"));
+    try t.expect(try store.find(&s1.token, 25) != null);
+    try t.expect(try store.find(&s3.token, 25) == null);
+    try t.expect(try store.resolveToken(tok.value(), 25) == null);
+
+    // Email change with confirmation.
+    try store.requestEmailChange(uid, "newaddr@example.org", 30);
+    try t.expectEqual(auth.Purpose.change_email, fake.last.?.purpose);
+    try t.expectEqualStrings("newaddr@example.org", fake.last.?.email());
+    const email_code = fake.last.?.token;
+    try t.expectEqual(uid, try store.confirmEmailChange(&email_code, 31));
+    try t.expectEqual(uid, try store.authenticate("newaddr@example.org", "brand new secret"));
+
+    // Account deletion cascades sessions and profiles.
+    try t.expect(try store.deleteUser(uid));
+    try t.expect(try store.find(&s1.token, 32) == null);
+}
+
 test "crafted keys cannot share a victim's limiter bucket (SR-9)" {
     // Wyhash zeroes its state when each 16-byte lane opens with its public secret, whatever the
     // seed, so these keys collided under any fixed or random Wyhash seed.

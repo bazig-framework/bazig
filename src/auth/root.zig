@@ -4,6 +4,7 @@ const b = @import("bazig");
 const db = @import("bazig_db");
 const notify = @import("notify.zig");
 pub const schema = @import("schema.zig").schema;
+pub const schema_v2 = @import("schema.zig").schema_v2;
 pub const rbac = @import("rbac.zig");
 pub const Notifier = notify.Notifier;
 pub const Purpose = notify.Purpose;
@@ -17,6 +18,8 @@ const Code = [64]u8;
 const Str = []const u8;
 pub const lifetime = 7200;
 pub const persistent = 30 * 86400;
+/// Minimum elapsed seconds before `Browser.current` renews a remembered session and re-emits its cookie.
+pub const renew_interval = 86400;
 
 fn random(io: std.Io) !Code {
     var bytes: [32]u8 = undefined;
@@ -51,9 +54,21 @@ pub const Session = struct {
     csrf: Code,
     user_id: ?i64,
     remember: bool,
+    expires_at: i64 = 0,
+    stateless: bool = false,
     pub fn matches(self: Session, value: Str) bool {
         return equal(self.csrf, value);
     }
+};
+pub const SessionInfo = struct {
+    id: i64,
+    expires_at: i64,
+    remember: bool,
+    current: bool,
+};
+pub const Registered = struct {
+    id: i64,
+    message: Message,
 };
 pub const Issued = struct { token: Code, session: Session };
 pub const Credential = struct {
@@ -106,7 +121,9 @@ pub const Store = struct {
         return argon.strHash(password, .{ .allocator = self.gpa, .params = .owasp_2id }, buf, self.io);
     }
 
-    pub fn register(self: Store, name: Str, email: Str, password: Str, now: i64) !i64 {
+    /// Insert the user and verification token inside the caller's open transaction.
+    /// Commit the transaction, then deliver `result.message` through `notifier.send`.
+    pub fn registerInTx(self: Store, name: Str, email: Str, password: Str, now: i64) !Registered {
         if (name.len < 3 or name.len > 40) return error.InvalidName;
         for (name) |c| if (!std.ascii.isAlphanumeric(c) and c != '_' and c != '-') return error.InvalidName;
         var buf: [254]u8 = undefined;
@@ -121,13 +138,18 @@ pub const Store = struct {
             password_hash: Str,
             pub const table = "users";
         };
-        var tx = try self.conn.begin();
-        defer tx.deinit();
         const uid = try db.insert(User, self.conn, .{ .username = std.ascii.lowerString(&username, name), .email = address, .password_hash = hashed });
         const msg = try self.prepare(uid, address, .verify_email, now);
+        return .{ .id = uid, .message = msg };
+    }
+
+    pub fn register(self: Store, name: Str, email: Str, password: Str, now: i64) !i64 {
+        var tx = try self.conn.begin();
+        defer tx.deinit();
+        const reg = try self.registerInTx(name, email, password, now);
         try tx.commit();
-        try self.notifier.send(msg);
-        return uid;
+        try self.notifier.send(reg.message);
+        return reg.id;
     }
     pub fn authenticate(self: Store, email: Str, password: Str) !i64 {
         if (password.len > 256) return error.InvalidCredentials;
@@ -182,6 +204,35 @@ pub const Store = struct {
         }
         return result;
     }
+
+    /// Enqueue or send a password reset without sleeping; pair with `recoveryDelayMs` and
+    /// `ctx.deferAfter` on `epoll` so the timing floor does not stall other visitors.
+    pub fn startPasswordReset(self: Store, email: Str, now: i64) !void {
+        return self.recover(email, now);
+    }
+
+    /// Remaining milliseconds until `recovery_floor` has elapsed since `start`.
+    pub fn recoveryDelayMs(self: Store, start: std.Io.Timestamp) u32 {
+        const left = self.recovery_floor.nanoseconds - start.untilNow(self.io, .awake).nanoseconds;
+        if (left <= 0) return 0;
+        const ms = @divTrunc(left + std.time.ns_per_ms - 1, std.time.ns_per_ms);
+        return @intCast(@min(ms, std.math.maxInt(u32)));
+    }
+
+    /// Process a password reset and enforce `recovery_floor` via `ctx.deferAfter`, avoiding
+    /// reactor stalls on the Linux `epoll` backend.
+    pub fn requestPasswordResetDeferred(
+        self: Store,
+        ctx: *b.Context,
+        email: Str,
+        now: i64,
+        state: anytype,
+        comptime callback: fn (*b.Context, @TypeOf(state)) anyerror!void,
+    ) !void {
+        const start = std.Io.Timestamp.now(self.io, .awake);
+        try self.recover(email, now);
+        try ctx.deferAfter(self.recoveryDelayMs(start), state, callback);
+    }
     fn recover(self: Store, email: Str, now: i64) !void {
         var buf: [254]u8 = undefined;
         const address = normalize(email, &buf) catch return;
@@ -230,6 +281,127 @@ pub const Store = struct {
         try tx.commit();
     }
 
+    /// Verify `old_password`, set `new_password`, revoke API tokens, and revoke every session
+    /// except `keep_session` (when provided and stateful).
+    pub fn changePassword(self: Store, uid: i64, old_password: Str, new_password: Str, keep_session: ?Session) !void {
+        if (old_password.len > 256) return error.InvalidCredentials;
+        var current_hash: [256]u8 = undefined;
+        const hash_len = blk: {
+            var rows = try self.query("SELECT password_hash FROM users WHERE id=?", &.{.{ .int = uid }});
+            defer rows.deinit();
+            if (!try rows.next()) return error.InvalidCredentials;
+            const raw = try rows.text(0);
+            if (raw.len > current_hash.len) return error.InvalidCredentials;
+            @memcpy(current_hash[0..raw.len], raw);
+            break :blk raw.len;
+        };
+        argon.strVerify(current_hash[0..hash_len], old_password, .{ .allocator = self.gpa }, self.io) catch |err| switch (err) {
+            error.PasswordVerificationFailed => return error.InvalidCredentials,
+            else => return err,
+        };
+        var encoded: [256]u8 = undefined;
+        const hashed = try self.hash(new_password, &encoded);
+        var tx = try self.conn.begin();
+        defer tx.deinit();
+        try self.exec("UPDATE users SET password_hash=? WHERE id=?", &.{ .{ .text = hashed }, .{ .int = uid } });
+        if (keep_session) |keep| {
+            if (!keep.stateless) {
+                try self.exec("DELETE FROM sessions WHERE user_id=? AND digest!=?", &.{ .{ .int = uid }, .{ .text = &keep.key } });
+            } else {
+                try self.revokeSessions(uid);
+            }
+        } else {
+            try self.revokeSessions(uid);
+        }
+        try self.revokeTokens(uid);
+        try tx.commit();
+    }
+
+    /// Queue a confirmation token to change `uid`'s email to `new_email`. Requires `auth.schema_v2`.
+    pub fn requestEmailChange(self: Store, uid: i64, new_email: Str, now: i64) !void {
+        var buf: [254]u8 = undefined;
+        const address = try normalize(new_email, &buf);
+        {
+            var rows = try self.query("SELECT id FROM users WHERE email=?", &.{.{ .text = address }});
+            defer rows.deinit();
+            if (try rows.next()) return error.Constraint;
+        }
+        var tx = try self.conn.begin();
+        defer tx.deinit();
+        var msg = Message{ .purpose = .change_email, .token = try random(self.io), .len = address.len };
+        @memcpy(msg.address[0..address.len], address);
+        const kind = db.Value{ .text = @tagName(notify.Purpose.change_email) };
+        try self.exec("DELETE FROM auth_tokens WHERE user_id=? AND purpose=?", &.{ .{ .int = uid }, kind });
+        try self.exec("INSERT INTO auth_tokens(user_id,purpose,digest,expires_at,payload) VALUES(?,?,?,?,?)", &.{
+            .{ .int = uid },
+            kind,
+            .{ .text = &digest(&msg.token) },
+            .{ .int = now + 3600 },
+            .{ .text = address },
+        });
+        try tx.commit();
+        try self.notifier.send(msg);
+    }
+
+    /// Confirm an email change token issued by `requestEmailChange`, returning the updated user ID.
+    pub fn confirmEmailChange(self: Store, code: Str, now: i64) !i64 {
+        if (code.len != 64) return error.InvalidToken;
+        const key = digest(code);
+        const args = [_]db.Value{ .{ .text = &key }, .{ .text = @tagName(notify.Purpose.change_email) }, .{ .int = now } };
+        const predicate = " WHERE digest=? AND purpose=? AND expires_at>?";
+        var tx = try self.conn.begin();
+        defer tx.deinit();
+        var email_buf: [254]u8 = undefined;
+        var email_len: usize = 0;
+        const uid = blk: {
+            var rows = try self.query("SELECT user_id,payload FROM auth_tokens" ++ predicate, &args);
+            defer rows.deinit();
+            if (!try rows.next()) return error.InvalidToken;
+            if (try rows.isNull(1)) return error.InvalidToken;
+            const raw = try rows.text(1);
+            if (raw.len > email_buf.len) return error.InvalidEmail;
+            @memcpy(email_buf[0..raw.len], raw);
+            email_len = raw.len;
+            break :blk try rows.int(0);
+        };
+        try self.exec("DELETE FROM auth_tokens" ++ predicate, &args);
+        if (self.conn.changes() != 1) return error.InvalidToken;
+        try self.exec("UPDATE users SET email=?, email_verified_at=? WHERE id=?", &.{ .{ .text = email_buf[0..email_len] }, .{ .int = now }, .{ .int = uid } });
+        try tx.commit();
+        return uid;
+    }
+
+    /// Delete the user account; cascading foreign keys remove sessions and tokens.
+    pub fn deleteUser(self: Store, uid: i64) !bool {
+        try self.exec("DELETE FROM users WHERE id=?", &.{.{ .int = uid }});
+        return self.conn.changes() > 0;
+    }
+
+    /// List active sessions for `uid`. Caller owns the returned slice (`gpa.free`).
+    pub fn sessions(self: Store, uid: i64, gpa: std.mem.Allocator, now: i64, current_session: ?Session) ![]SessionInfo {
+        var rows = try self.query("SELECT id,digest,expires_at,remember FROM sessions WHERE user_id=? AND expires_at>? ORDER BY id DESC", &.{ .{ .int = uid }, .{ .int = now } });
+        defer rows.deinit();
+        var out: std.ArrayList(SessionInfo) = .empty;
+        errdefer out.deinit(gpa);
+        while (try rows.next()) {
+            const key = try rows.text(1);
+            const is_current = if (current_session) |cur| !cur.stateless and equal(cur.key, key) else false;
+            try out.append(gpa, .{
+                .id = try rows.int(0),
+                .expires_at = try rows.int(2),
+                .remember = try rows.int(3) != 0,
+                .current = is_current,
+            });
+        }
+        return out.toOwnedSlice(gpa);
+    }
+
+    /// Revoke a single session owned by `uid` by its database `id`.
+    pub fn revokeSession(self: Store, uid: i64, id: i64) !bool {
+        try self.exec("DELETE FROM sessions WHERE user_id=? AND id=?", &.{ .{ .int = uid }, .{ .int = id } });
+        return self.conn.changes() > 0;
+    }
+
     pub fn issue(self: Store, previous: ?Session, uid: ?i64, remember: bool, now: i64) !Issued {
         if (remember and uid == null) return error.InvalidSession;
         const token = try random(self.io);
@@ -250,12 +422,18 @@ pub const Store = struct {
     pub fn find(self: Store, token: Str, now: i64) !?Session {
         if (token.len != 64) return null;
         const key = digest(token);
-        var rows = try self.query("SELECT user_id,csrf,remember FROM sessions WHERE digest=? AND expires_at>?", &.{ .{ .text = &key }, .{ .int = now } });
+        var rows = try self.query("SELECT user_id,csrf,remember,expires_at FROM sessions WHERE digest=? AND expires_at>?", &.{ .{ .text = &key }, .{ .int = now } });
         defer rows.deinit();
         if (!try rows.next()) return null;
         const csrf = try rows.text(1);
         if (csrf.len != 64) return error.InvalidSession;
-        return .{ .key = key, .csrf = csrf[0..64].*, .user_id = if (try rows.isNull(0)) null else try rows.int(0), .remember = try rows.int(2) != 0 };
+        return .{
+            .key = key,
+            .csrf = csrf[0..64].*,
+            .user_id = if (try rows.isNull(0)) null else try rows.int(0),
+            .remember = try rows.int(2) != 0,
+            .expires_at = try rows.int(3),
+        };
     }
     pub fn renew(self: Store, session: Session, now: i64) !void {
         if (!session.remember) return;
@@ -324,8 +502,7 @@ pub fn can(comptime Policy: type, actor: anytype, action: Policy.Action, resourc
 }
 pub fn authorize(comptime Policy: type, ctx: *b.Context, actor: anytype, action: Policy.Action, resource: anytype) !bool {
     if (can(Policy, actor, action, resource)) return true;
-    ctx.status = .forbidden;
-    try ctx.text("Forbidden");
+    try ctx.refuse(.forbidden, "Forbidden");
     return false;
 }
 pub fn timestamp(ctx: *const b.Context) i64 {
@@ -337,40 +514,68 @@ pub fn bearer(store: Store, ctx: *b.Context, scope: ?Str) !?Access {
     if (header.len > 7 and std.ascii.eqlIgnoreCase(header[0..7], "Bearer ")) {
         if (try store.resolveToken(header[7..], timestamp(ctx))) |token| {
             if (scope == null or token.can(scope.?)) return token;
-            ctx.status = .forbidden;
-            try ctx.text("Insufficient scope");
+            try ctx.refuse(.forbidden, "Insufficient scope");
             return null;
         }
     }
-    ctx.status = .unauthorized;
     ctx.response.bearer_challenge = true;
-    try ctx.text("Bearer token required");
+    try ctx.refuse(.unauthorized, "Bearer token required");
     return null;
 }
 
 pub const Browser = struct {
     secure: bool = true,
+    /// When set, anonymous `visitor` calls issue a signed stateless guest cookie instead of writing
+    /// a `sessions` row on every unauthenticated visit.
+    keyring: ?*const b.keys.Keyring = null,
+    /// Seconds before a remembered session is renewed in the database and its cookie re-emitted.
+    renew_after: i64 = renew_interval,
+
+    const guest_purpose = "bazig.guest";
+
     pub fn cookieName(self: Browser) Str {
         return if (self.secure) "__Host-bazig_session" else "bazig_session";
     }
     fn set(self: Browser, ctx: *b.Context, token: Str, remember: bool) !void {
-        var buf: [180]u8 = undefined;
+        var buf: [256]u8 = undefined;
         const age = if (token.len == 0) "; Max-Age=0" else if (remember) std.fmt.comptimePrint("; Max-Age={d}", .{persistent}) else "";
         try ctx.setCookie(try std.fmt.bufPrint(&buf, "{s}={s}; HttpOnly; SameSite=Lax; Path=/{s}{s}", .{ self.cookieName(), token, age, if (self.secure) "; Secure" else "" }));
     }
     pub fn current(self: Browser, ctx: *b.Context, store: Store) !?Session {
         const token = ctx.soleCookie(self.cookieName()) orelse return null;
         const ts = timestamp(ctx);
-        const session = try store.find(token, ts) orelse return null;
-        if (session.remember) {
-            try store.renew(session, ts);
-            try self.set(ctx, token, true);
+        if (token.len == 64) {
+            const session = try store.find(token, ts) orelse return null;
+            if (session.remember and session.expires_at <= ts + persistent - self.renew_after) {
+                try store.renew(session, ts);
+                try self.set(ctx, token, true);
+            }
+            return session;
         }
-        return session;
+        if (self.keyring) |ring| {
+            const payload = ring.unsign(guest_purpose, token) orelse return null;
+            if (!std.mem.startsWith(u8, payload, "g:")) return null;
+            const rest = payload[2..];
+            const sep = std.mem.findScalar(u8, rest, ':') orelse return null;
+            const issued_at = std.fmt.parseInt(i64, rest[0..sep], 10) catch return null;
+            const csrf = rest[sep + 1 ..];
+            if (csrf.len != 64 or ts < issued_at - 60 or ts - issued_at > lifetime) return null;
+            return .{ .key = @splat(0), .csrf = csrf[0..64].*, .user_id = null, .remember = false, .expires_at = issued_at + lifetime, .stateless = true };
+        }
+        return null;
     }
     pub fn visitor(self: Browser, ctx: *b.Context, store: Store) !Session {
         if (try self.current(ctx, store)) |session| return session;
-        const guest = try store.issue(null, null, false, timestamp(ctx));
+        const ts = timestamp(ctx);
+        if (self.keyring) |ring| {
+            const csrf = try random(store.io);
+            var raw_buf: [96]u8 = undefined;
+            const payload = try std.fmt.bufPrint(&raw_buf, "g:{d}:{s}", .{ ts, &csrf });
+            const signed = try ring.sign(ctx.allocator(), guest_purpose, payload);
+            try self.set(ctx, signed, false);
+            return .{ .key = @splat(0), .csrf = csrf, .user_id = null, .remember = false, .expires_at = ts + lifetime, .stateless = true };
+        }
+        const guest = try store.issue(null, null, false, ts);
         try self.set(ctx, &guest.token, false);
         return guest.session;
     }
@@ -382,18 +587,17 @@ pub const Browser = struct {
     }
     pub fn login(self: Browser, ctx: *b.Context, store: Store, previous: Session, email: Str, password: Str, remember: bool) !void {
         const uid = try store.authenticate(email, password);
-        const signed = try store.issue(previous, uid, remember, timestamp(ctx));
+        const signed = try store.issue(if (previous.stateless) null else previous, uid, remember, timestamp(ctx));
         try self.set(ctx, &signed.token, remember);
     }
     pub fn logout(self: Browser, ctx: *b.Context, store: Store, session: Session) !void {
-        try store.revoke(session);
+        if (!session.stateless) try store.revoke(session);
         try self.set(ctx, "", false);
     }
     pub fn verifyCsrf(ctx: *b.Context, session: Session, form: ?b.Form) !bool {
         const token = ctx.header("X-CSRF-Token") orelse if (form) |fields| fields.get("_csrf") orelse "" else "";
         if (session.matches(token)) return true;
-        ctx.status = .forbidden;
-        try ctx.text("Reload the form and try again.");
+        try ctx.refuse(.forbidden, "Reload the form and try again.");
         return false;
     }
 };

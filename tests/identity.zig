@@ -123,9 +123,11 @@ fn exercise(conn: db.Conn) !void {
     try t.expectError(error.InvalidToken, store.verifyEmail(&replacement, 12));
     const guest = try store.issue(null, null, false, 15);
     const current = (try store.find(&guest.token, 16)).?;
+    try t.expectEqual(current.expires_at, guest.session.expires_at);
     try t.expect(current.matches(&guest.session.csrf));
     try t.expect(!current.matches(&verify));
     const signed = try store.issue(current, uid, true, 17);
+    try t.expectEqual(17 + auth.persistent, signed.session.expires_at);
     try t.expect(try store.find(&guest.token, 18) == null);
     try t.expectError(error.ExpiredSession, store.issue(current, uid, false, 18));
     const regular = try store.issue(null, uid, false, 19);
@@ -383,12 +385,13 @@ test "guest visitor uses signed cookie without DB writes and remembered sessions
     try db.migrate(raw.db(), t.allocator, &.{auth.schema}, .up, &out);
     var fake: auth.FakeNotifier = .{};
     var store = auth.Store{ .conn = raw.db(), .io = t.io, .gpa = t.allocator, .notifier = fake.notifier() };
-    _ = try store.register("River", addr, pw, 10);
+    const uid = try store.register("River", addr, pw, 10);
     const ring = try b.keys.Keyring.parse("MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=", "");
 
     const Svc = struct {
         store: *auth.Store,
         browser: auth.Browser,
+        expires_at: i64 = 0,
         fn visit(ctx: *b.Context) !void {
             const s = try ctx.service(@This());
             const sess = try s.browser.visitor(ctx, s.store.*);
@@ -405,6 +408,7 @@ test "guest visitor uses signed cookie without DB writes and remembered sessions
         fn me(ctx: *b.Context) !void {
             const s = try ctx.service(@This());
             const sess = try s.browser.current(ctx, s.store.*) orelse return error.NoSession;
+            s.expires_at = sess.expires_at;
             try ctx.text(if (sess.user_id != null) "user" else "guest");
         }
     };
@@ -453,6 +457,15 @@ test "guest visitor uses signed cookie without DB writes and remembered sessions
     try me.expectStatus(.ok);
     try me.expectBody("user");
     try t.expect(me.header("set-cookie") == null);
+
+    const now = std.Io.Clock.real.now(t.io).toSeconds();
+    const old = try store.issue(null, uid, true, now - auth.renew_interval);
+    var renewed = try client.request(.GET, "/me", "", &.{.{ .name = "Cookie", .value = "bazig_session=" ++ old.token }});
+    defer renewed.deinit();
+    try renewed.expectStatus(.ok);
+    try t.expect(renewed.header("set-cookie") != null);
+    try t.expectEqual((try store.find(&old.token, now)).?.expires_at, svc.expires_at);
+    try t.expect(svc.expires_at > old.session.expires_at);
 }
 
 test "registerInTx, changePassword, email change, session list and deleteUser" {

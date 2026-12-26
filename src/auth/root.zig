@@ -405,7 +405,8 @@ pub const Store = struct {
     pub fn issue(self: Store, previous: ?Session, uid: ?i64, remember: bool, now: i64) !Issued {
         if (remember and uid == null) return error.InvalidSession;
         const token = try random(self.io);
-        const session = Session{ .key = digest(&token), .csrf = try random(self.io), .user_id = uid, .remember = remember };
+        const ttl: i64 = if (remember) persistent else lifetime;
+        const session = Session{ .key = digest(&token), .csrf = try random(self.io), .user_id = uid, .remember = remember, .expires_at = now + ttl };
         var tx = try self.conn.begin();
         defer tx.deinit();
         try self.exec("DELETE FROM sessions WHERE expires_at<=?", &.{.{ .int = now }});
@@ -413,8 +414,7 @@ pub const Store = struct {
             try self.revoke(old);
             if (self.conn.changes() != 1) return error.ExpiredSession;
         }
-        const ttl: i64 = if (remember) persistent else lifetime;
-        try self.exec("INSERT INTO sessions(digest,csrf,user_id,remember,expires_at) VALUES(?,?,?,?,?)", &.{ .{ .text = &session.key }, .{ .text = &session.csrf }, if (uid) |id| .{ .int = id } else .null, .{ .int = @intFromBool(remember) }, .{ .int = now + ttl } });
+        try self.exec("INSERT INTO sessions(digest,csrf,user_id,remember,expires_at) VALUES(?,?,?,?,?)", &.{ .{ .text = &session.key }, .{ .text = &session.csrf }, if (uid) |id| .{ .int = id } else .null, .{ .int = @intFromBool(remember) }, .{ .int = session.expires_at } });
         try tx.commit();
         return .{ .token = token, .session = session };
     }
@@ -545,9 +545,15 @@ pub const Browser = struct {
         const token = ctx.soleCookie(self.cookieName()) orelse return null;
         const ts = timestamp(ctx);
         if (token.len == 64) {
-            const session = try store.find(token, ts) orelse return null;
+            var session = try store.find(token, ts) orelse return null;
             if (session.remember and session.expires_at <= ts + persistent - self.renew_after) {
                 try store.renew(session, ts);
+                if (store.conn.changes() == 0) {
+                    // Another request may have renewed or revoked the session first.
+                    session = try store.find(token, ts) orelse return null;
+                } else {
+                    session.expires_at = ts + persistent;
+                }
                 try self.set(ctx, token, true);
             }
             return session;

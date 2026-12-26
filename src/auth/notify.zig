@@ -1,5 +1,5 @@
 const std = @import("std");
-pub const Purpose = enum { verify_email, reset_password };
+pub const Purpose = enum { verify_email, reset_password, change_email };
 
 pub const Message = struct {
     purpose: Purpose,

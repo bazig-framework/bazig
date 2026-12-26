@@ -16,9 +16,12 @@ const Identity = @This();
 gpa: Allocator,
 io: Io,
 mailer: *const mail.Mailer,
-/// Codes are never put in links.
+/// Base application URL used in links.
 app_url: Bytes,
 account_path: ?Bytes = null,
+/// Append `?code=<token>` to confirmation links (the target page should still require a POST
+/// confirmation click so automated mail scanners cannot consume the token).
+link_code: bool = false,
 durable: ?*const Durable = null,
 translations: ?Translations = null,
 locale: ?Bytes = null,
@@ -53,6 +56,7 @@ fn deliver(self: *const Identity, gpa: Allocator, purpose: auth.Purpose, email: 
         .code = code,
         .app_url = self.app_url,
         .account_path = self.account_path,
+        .link_code = self.link_code,
         .content = content,
     };
     try self.mailer.send(gpa, self.io, message, .{ .to = &.{.{ .email = email }}, .id = id });
@@ -73,7 +77,7 @@ pub const Translations = struct {
                 const translator: *const @TypeOf(lang.*) = @ptrCast(@alignCast(ptr));
                 const l = translator.resolve(tag);
                 return switch (purpose) {
-                    .verify_email => .{
+                    .verify_email, .change_email => .{
                         .subject = translator.t(l, "auth.mail.verify.subject", .{ .app = app }),
                         .body = translator.t(l, "auth.mail.verify.body", .{ .code = code, .minutes = 1440 }),
                     },
@@ -93,16 +97,27 @@ pub const Mail = struct {
     code: Bytes,
     app_url: Bytes,
     account_path: ?Bytes = null,
+    link_code: bool = false,
     content: ?Content = null,
 
     pub const id = "auth.identity";
     pub fn subject(m: Mail, w: *Writer) Writer.Error!void {
         if (m.content) |c| return c.subject.format(w);
-        try w.writeAll(if (m.purpose == .verify_email) "Verify your email address" else "Reset your password");
+        try w.writeAll(switch (m.purpose) {
+            .verify_email => "Verify your email address",
+            .reset_password => "Reset your password",
+            .change_email => "Confirm your new email address",
+        });
     }
     pub fn text(m: Mail, w: *Writer) Writer.Error!void {
-        if (m.content) |c| return w.print("{f}\n\n{s}/{s}\n", .{ c.body, m.app_url, m.path() });
-        try w.print("Your {s} code is:\n\n{s}\n\nEnter it at {s}/{s}. It expires in {s}.\nIf you did not ask for this, ignore this email.\n", .{ m.noun(), m.code, m.app_url, m.path(), m.expiry() });
+        if (m.content) |c| {
+            try w.print("{f}\n\n", .{c.body});
+            try m.writeUrl(w, false);
+            return w.writeByte('\n');
+        }
+        try w.print("Your {s} code is:\n\n{s}\n\nEnter it at ", .{ m.noun(), m.code });
+        try m.writeUrl(w, false);
+        try w.print(". It expires in {s}.\nIf you did not ask for this, ignore this email.\n", .{m.expiry()});
     }
     pub fn html(m: Mail, w: *Writer) Writer.Error!void {
         if (m.content) |c| {
@@ -116,17 +131,36 @@ pub const Mail = struct {
         try m.link(w);
         try w.print(". It expires in {s}.</p>\n<p>If you did not ask for this, ignore this email.</p>", .{m.expiry()});
     }
+    fn writeUrl(m: Mail, w: *Writer, escaped: bool) Writer.Error!void {
+        if (escaped) {
+            try w.print("{f}/{f}", .{ mail.escape(m.app_url), mail.escape(m.path()) });
+            if (m.link_code) try w.print("?code={f}", .{mail.escape(m.code)});
+        } else {
+            try w.print("{s}/{s}", .{ m.app_url, m.path() });
+            if (m.link_code) try w.print("?code={s}", .{m.code});
+        }
+    }
     fn link(m: Mail, w: *Writer) Writer.Error!void {
-        const base = mail.escape(m.app_url);
-        const page = mail.escape(m.path());
-        try w.print("<a href=\"{f}/{f}\">{f}/{f}</a>", .{ base, page, base, page });
+        try w.writeAll("<a href=\"");
+        try m.writeUrl(w, true);
+        try w.writeAll("\">");
+        try m.writeUrl(w, true);
+        try w.writeAll("</a>");
     }
     fn noun(m: Mail) Bytes {
-        return if (m.purpose == .verify_email) "verification" else "password reset";
+        return switch (m.purpose) {
+            .verify_email => "verification",
+            .reset_password => "password reset",
+            .change_email => "email change",
+        };
     }
     fn path(m: Mail) Bytes {
         if (m.account_path) |page| return page;
-        return if (m.purpose == .verify_email) "verify" else "reset";
+        return switch (m.purpose) {
+            .verify_email => "verify",
+            .reset_password => "reset",
+            .change_email => "email-change",
+        };
     }
     fn expiry(m: Mail) Bytes {
         return if (m.purpose == .verify_email) "24 hours" else "1 hour";

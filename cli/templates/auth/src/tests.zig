@@ -151,7 +151,7 @@ test "register, verify, persistent login, policy, scoped bearer, logout and reco
     var account = try br.get("/");
     defer account.deinit();
     try account.expectStatus(.ok);
-    try t.expect(contains(account.header("set-cookie").?, "Max-Age=2592000"));
+    try t.expect(account.header("set-cookie") == null);
     const rotated = try token(&account);
     try t.expect(!std.mem.eql(u8, csrf, rotated));
     var denied_admin = try br.get("/admin");

@@ -44,9 +44,8 @@ pub fn RateLimiter(comptime capacity: usize) type {
         pub fn allow(self: *@This(), ctx: *Context, key: []const u8) !bool {
             const delay = self.retry(ctx.io, key, std.Io.Clock.awake.now(ctx.io).toSeconds());
             if (delay == 0) return true;
-            ctx.status = .too_many_requests;
             ctx.response.retry_after = try std.fmt.allocPrint(ctx.allocator(), "{d}", .{delay});
-            try ctx.text("Too many requests");
+            try ctx.refuse(.too_many_requests, "Too many requests");
             return false;
         }
     };

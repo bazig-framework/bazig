@@ -86,6 +86,35 @@ pub fn Registry(comptime jobs: anytype) type {
             try backend.push(.{ .id = Job.id, .version = Job.version, .bytes = bytes }, opt);
         }
 
+        /// Enqueue a slice of payloads using `backend.pushBatch` when available, otherwise `push`.
+        pub fn dispatchBatch(backend: anytype, comptime Job: type, gpa: Allocator, payloads: []const Job.Payload, opt: Options) !void {
+            comptime registered(Job);
+            if (payloads.len == 0) return;
+            try opt.validate();
+            const B = switch (@typeInfo(@TypeOf(backend))) {
+                .pointer => |p| p.child,
+                else => @TypeOf(backend),
+            };
+            if (!@hasDecl(B, "pushBatch")) {
+                for (payloads) |payload| try dispatch(backend, Job, payload, opt);
+                return;
+            }
+            const encoded = try gpa.alloc([]u8, payloads.len);
+            var n: usize = 0;
+            defer {
+                for (encoded[0..n]) |buf| gpa.free(buf);
+                gpa.free(encoded);
+            }
+            const messages = try gpa.alloc(Message, payloads.len);
+            defer gpa.free(messages);
+            for (payloads, 0..) |payload, i| {
+                encoded[i] = try codec(Job).encode(gpa, payload);
+                n = i + 1;
+                messages[i] = .{ .id = Job.id, .version = Job.version, .bytes = encoded[i] };
+            }
+            try backend.pushBatch(messages, opt);
+        }
+
         pub fn sync(ctx: *Context, comptime Job: type, payload: Job.Payload) !void {
             comptime registered(Job);
             try ctx.io.checkCancel();

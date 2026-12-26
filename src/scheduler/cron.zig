@@ -1,5 +1,5 @@
 const std = @import("std");
-const time = @import("time.zig");
+const time = @import("bazig_services").time;
 const Zone = time.Zone;
 const Dst = time.Dst;
 const Bytes = []const u8;

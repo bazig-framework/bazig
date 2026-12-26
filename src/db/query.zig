@@ -84,7 +84,7 @@ pub fn toValue(val: anytype) Value {
     if (T == bool) return .{ .bool = val };
     if (info == .int or info == .comptime_int) return .{ .int = @intCast(val) };
     if (info == .float or info == .comptime_float) return .{ .real = @floatCast(val) };
-    if (T == []const u8 or T == []u8) return .{ .text = val };
+    if (info == .pointer and info.pointer.size == .slice and info.pointer.child == u8) return .{ .text = val };
     if (info == .pointer and info.pointer.size == .one) {
         const child = @typeInfo(info.pointer.child);
         if (child == .array and child.array.child == u8) return .{ .text = val };

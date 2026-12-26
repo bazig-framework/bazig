@@ -53,6 +53,20 @@ test "empty whereIn compiles to 1 = 0 instead of invalid SQL" {
     try t.expectEqual(@as(usize, 0), compiled.params.len);
 }
 
+test "SQL parameters accept sentinel-terminated string slices such as @tagName" {
+    const Kind = enum { lost, found };
+    var status: Kind = .lost;
+    _ = &status;
+    const tag: [:0]const u8 = @tagName(status);
+    try t.expectEqualStrings("lost", db.query.toValue(tag).text);
+    var q = db.from(Article, t.allocator);
+    defer q.deinit();
+    try q.where(.slug, .eq, tag);
+    var compiled = try q.compile(.sqlite);
+    defer compiled.deinit(t.allocator);
+    try t.expectEqualStrings("lost", compiled.params[0].text);
+}
+
 test "ad-hoc TableQuery supports joins, aggregates, count, exists and delete on SQLite" {
     var raw = try sqlite.Connection.open(":memory:", .{});
     defer raw.close();

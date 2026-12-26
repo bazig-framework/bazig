@@ -5,6 +5,9 @@ pub const tags = @import("tags.zig");
 pub const plural = @import("plural.zig");
 pub const Format = @import("format.zig").Format;
 pub const Formatted = @import("format.zig").Formatted;
+pub const DateStyle = @import("dates.zig").DateStyle;
+pub const Zone = @import("dates.zig").Zone;
+const dates = @import("dates.zig");
 const builtin_formats = @import("format.zig").builtin;
 
 pub const Form = struct { exact: ?u64 = null, category: plural.Category = .other, text: []const u8 };
@@ -97,6 +100,8 @@ pub fn Translator(comptime catalog: Catalog) type {
         fallbacks: []const [2][]const u8 = &.{},
         plurals: []const struct { []const u8, plural.Rule } = &.{},
         formats: []const struct { []const u8, Format } = &.{},
+        /// Optional default display time zone; null formats timestamps in UTC.
+        zone: ?*const Zone = null,
 
         pub const Locale = struct {
             chain: [max_chain]u8 = undefined,
@@ -271,6 +276,30 @@ pub fn Translator(comptime catalog: Catalog) type {
             return .{ .conventions = self.conventions(l), .value = .{ .time = .{ .hour = hour, .minute = minute } } };
         }
 
+        /// Format a Unix timestamp (seconds) in `self.zone` (or UTC) using localized month/weekday names.
+        pub fn dateStyle(self: *const Self, l: Locale, unix_sec: i64, style: DateStyle) Formatted {
+            return .{ .conventions = self.conventions(l), .value = .{ .styled_date = .{
+                .lang = tags.language(l.tag()),
+                .parts = dates.localParts(unix_sec, self.zone),
+                .style = style,
+            } } };
+        }
+
+        /// Format the local time of a Unix timestamp (seconds) in `self.zone` (or UTC).
+        pub fn timeAt(self: *const Self, l: Locale, unix_sec: i64) Formatted {
+            const parts = dates.localParts(unix_sec, self.zone);
+            return self.time(l, parts.hour, parts.minute);
+        }
+
+        /// Format relative time between `when_sec` and `now_sec` in the reader's language.
+        pub fn ago(self: *const Self, l: Locale, when_sec: i64, now_sec: i64) Formatted {
+            return .{ .conventions = self.conventions(l), .value = .{ .relative = .{
+                .lang = tags.language(l.tag()),
+                .when = when_sec,
+                .now = now_sec,
+            } } };
+        }
+
         pub fn bind(self: *const Self, l: Locale) Bound {
             return .{ .translator = self, .locale = l };
         }
@@ -308,6 +337,18 @@ pub fn Translator(comptime catalog: Catalog) type {
 
             pub fn currency(b: Bound, minor: anytype, code: *const [3]u8) Formatted {
                 return b.translator.currency(b.locale, @intCast(minor), code);
+            }
+
+            pub fn date(b: Bound, unix_sec: i64, style: DateStyle) Formatted {
+                return b.translator.dateStyle(b.locale, unix_sec, style);
+            }
+
+            pub fn time(b: Bound, unix_sec: i64) Formatted {
+                return b.translator.timeAt(b.locale, unix_sec);
+            }
+
+            pub fn ago(b: Bound, when_sec: i64, now_sec: i64) Formatted {
+                return b.translator.ago(b.locale, when_sec, now_sec);
             }
         };
 

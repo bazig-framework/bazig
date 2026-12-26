@@ -96,6 +96,25 @@ fn exerciseCrud(conn: db.Conn, gpa: std.mem.Allocator) !void {
     try t.expect(try db.delete(Article, conn, id2));
     try t.expect(!try db.delete(Article, conn, id2));
     try t.expect((try db.find(Article, conn, gpa, id2)) == null);
+
+    try conn.ping();
+
+    const Summary = struct { id: i64, slug: []const u8, title: []const u8 };
+    const sql_ok = if (conn.dialect == .postgres)
+        "SELECT id, slug, title FROM articles WHERE published = $1"
+    else
+        "SELECT id, slug, title FROM articles WHERE published = ?";
+    var rows = try conn.all(Summary, gpa, sql_ok, .{true});
+    defer rows.deinit(gpa);
+    try t.expectEqual(@as(usize, 1), rows.items.len);
+    try t.expectEqualStrings("hello-orm", rows.items[0].slug);
+    try t.expectEqualStrings("Updated Title", rows.items[0].title);
+
+    const sql_short = if (conn.dialect == .postgres)
+        "SELECT id, slug FROM articles WHERE id = $1"
+    else
+        "SELECT id, slug FROM articles WHERE id = ?";
+    try t.expectError(error.ColumnRange, conn.all(Summary, gpa, sql_short, .{-1}));
 }
 
 test "Data Mapper CRUD round-trip and OOM cleanup on SQLite" {

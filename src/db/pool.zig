@@ -47,6 +47,13 @@ pub fn Pool(comptime Driver: type) type {
             return pool;
         }
 
+        /// Acquire a connection, verify it responds to `SELECT 1`, and release it.
+        pub fn ping(pool: *Self) !void {
+            var conn = try pool.acquire();
+            defer pool.release(conn);
+            try conn.db().ping();
+        }
+
         /// Release all borrowed connections first.
         pub fn deinit(pool: *Self) void {
             std.debug.assert(pool.idle_len == pool.opened);

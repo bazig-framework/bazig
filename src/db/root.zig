@@ -241,6 +241,45 @@ pub const Conn = struct {
         observe(conn, registry, "exec", start, true);
     }
 
+    /// Verify the connection responds to a trivial query.
+    pub fn ping(conn: Conn) Error!void {
+        var rows = try conn.query("SELECT 1", &.{});
+        defer rows.deinit();
+        _ = try rows.next();
+    }
+
+    /// Execute `sql` with `args` (either a `[]const Value` slice or a tuple of values) and hydrate
+    /// every row into `T`. Returns `error.ColumnRange` if the result column count differs from `T`.
+    /// Caller owns the returned list and must call `deinit(alloc)` unless using a request arena.
+    pub fn all(conn: Conn, comptime T: type, alloc: std.mem.Allocator, sql: []const u8, args: anytype) Error!mapper.List(T) {
+        const Args = @TypeOf(args);
+        if (Args == []const Value or Args == []Value) {
+            return conn.allSlice(T, alloc, sql, args);
+        }
+        const info = @typeInfo(Args);
+        if (info == .pointer and info.pointer.size == .one) {
+            const child = @typeInfo(info.pointer.child);
+            if (child == .array and child.array.child == Value) {
+                return conn.allSlice(T, alloc, sql, args);
+            }
+        }
+        if (info != .@"struct" or !info.@"struct".is_tuple) {
+            @compileError("expected a tuple of parameters or []const Value, got " ++ @typeName(Args));
+        }
+        var params: [info.@"struct".field_names.len]Value = undefined;
+        inline for (info.@"struct".field_names, 0..) |name, i| {
+            params[i] = @import("query.zig").toValue(@field(args, name));
+        }
+        return conn.allSlice(T, alloc, sql, &params);
+    }
+
+    fn allSlice(conn: Conn, comptime T: type, alloc: std.mem.Allocator, sql: []const u8, params: []const Value) Error!mapper.List(T) {
+        var rows = try conn.query(sql, params);
+        defer rows.deinit();
+        if (rows.columnCount() != @typeInfo(T).@"struct".field_names.len) return error.ColumnRange;
+        return mapper.collect(T, &rows, alloc);
+    }
+
     fn observe(conn: Conn, registry: *Registry, operation: []const u8, start: std.Io.Timestamp, ok: bool) void {
         const elapsed = @max(0, start.durationTo(std.Io.Timestamp.now(registry.io, .awake)).toNanoseconds());
         registry.observeDbQuery(@tagName(conn.dialect), operation, @intCast(elapsed), ok);

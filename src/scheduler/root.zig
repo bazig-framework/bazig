@@ -6,7 +6,7 @@ const Io = std.Io;
 const Allocator = std.mem.Allocator;
 const Bytes = []const u8;
 
-pub const time = @import("time.zig");
+pub const time = @import("bazig_services").time;
 pub const Zone = time.Zone;
 pub const Dst = time.Dst;
 pub const Rule = time.Rule;

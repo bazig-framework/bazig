@@ -131,6 +131,21 @@ test "rich templates support prefix URLs, srcset, social tags, conditional attrs
         .id = @as(i64, 7),
         .srcset = "/p/1-480.webp 480w, /p/1-960.webp 960w",
         .sizes = "(max-width: 600px) 100vw, 480px",
+        .photo = view.Image{
+            .src = "/p/1-960.webp",
+            .alt = "Cat & dog",
+            .variants = &.{
+                .{ .url = "/p/1-480.webp", .width = 480 },
+                .{ .url = "/p/1-960.webp", .width = 960 },
+            },
+            .sizes = "(max-width: 600px) 100vw, 480px",
+            .width = 960,
+            .height = 640,
+            .class = "photo",
+        },
+        .pos_x = @as(f64, 42.5),
+        .pos_y = @as(i32, 18),
+        .alpha = @as(f64, 0.75),
         .a_sel = true,
         .b_sel = false,
         .list_id = "breeds",
@@ -143,6 +158,8 @@ test "rich templates support prefix URLs, srcset, social tags, conditional attrs
     try std.testing.expect(std.mem.find(u8, html, "<link rel=\"canonical\" href=\"https://app.example/items/1\">") != null);
     try std.testing.expect(std.mem.find(u8, html, "href=\"/people/a%2Fb%20c/posts/7\"") != null);
     try std.testing.expect(std.mem.find(u8, html, "srcset=\"/p/1-480.webp 480w, /p/1-960.webp 960w\"") != null);
+    try std.testing.expect(std.mem.find(u8, html, "<img src=\"/p/1-960.webp\" alt=\"Cat &amp; dog\" srcset=\"/p/1-480.webp 480w, /p/1-960.webp 960w\" sizes=\"(max-width: 600px) 100vw, 480px\" width=\"960\" height=\"640\" class=\"photo\" loading=\"lazy\" decoding=\"async\">") != null);
+    try std.testing.expect(std.mem.find(u8, html, "<div style=\"left: 42.5%; top: 18%; opacity: 0.75\">pin</div>") != null);
     try std.testing.expect(std.mem.find(u8, html, "<option value=\"a\" selected>A</option><option value=\"b\">B</option>") != null);
     try std.testing.expect(std.mem.find(u8, html, "<input type=\"checkbox\" checked list=\"breeds\">") != null);
     try std.testing.expect(std.mem.find(u8, html, "<button popovertarget=\"menu-1\" form=\"edit-form\">ok</button>") != null);

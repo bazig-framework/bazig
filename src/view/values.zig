@@ -256,3 +256,62 @@ pub const Head = struct {
         }
     }
 };
+
+const StyleError = error{ InvalidStyle, WriteFailed };
+
+/// Format a finite integer or floating-point number for a validated `style` attribute.
+pub fn styleNumber(out: *Writer, value: anytype, comptime loc: Bytes) StyleError!void {
+    switch (@typeInfo(@TypeOf(value))) {
+        .int, .comptime_int => return out.print("{d}", .{value}),
+        .float, .comptime_float => {
+            if (!std.math.isFinite(value)) return error.InvalidStyle;
+            return out.print("{d}", .{value});
+        },
+        else => @compileError(loc ++ ": expected number for style attribute, got " ++ @typeName(@TypeOf(value))),
+    }
+}
+
+pub const ImageVariant = struct {
+    url: Bytes,
+    width: u32,
+};
+
+/// Escaped responsive `<img>` tag with validated `src`, `srcset`, `sizes`, `width`, `height`,
+/// `loading` and `decoding`. All URLs and widths are validated before writing any bytes.
+pub const Image = struct {
+    src: Bytes,
+    alt: Bytes = "",
+    variants: []const ImageVariant = &.{},
+    sizes: ?Bytes = null,
+    width: ?u32 = null,
+    height: ?u32 = null,
+    class: ?Bytes = null,
+    loading: Loading = .lazy,
+    decoding: Decoding = .async,
+
+    pub const Loading = enum { lazy, eager, none };
+    pub const Decoding = enum { async, sync, auto, none };
+
+    pub fn render(img: Image, out: *Writer) UrlError!void {
+        if (!validHttpOrRelativeUrl(img.src)) return error.InvalidUrl;
+        for (img.variants) |v| {
+            if (v.width == 0 or !validHttpOrRelativeUrl(v.url)) return error.InvalidUrl;
+        }
+        try out.print("<img src=\"{f}\" alt=\"{f}\"", .{ bazig.escape(img.src), bazig.escape(img.alt) });
+        if (img.variants.len > 0) {
+            try out.writeAll(" srcset=\"");
+            for (img.variants, 0..) |v, i| {
+                if (i != 0) try out.writeAll(", ");
+                try out.print("{f} {d}w", .{ bazig.escape(v.url), v.width });
+            }
+            try out.writeByte('"');
+        }
+        if (img.sizes) |s| try out.print(" sizes=\"{f}\"", .{bazig.escape(s)});
+        if (img.width) |w| try out.print(" width=\"{d}\"", .{w});
+        if (img.height) |h| try out.print(" height=\"{d}\"", .{h});
+        if (img.class) |c| try out.print(" class=\"{f}\"", .{bazig.escape(c)});
+        if (img.loading != .none) try out.print(" loading=\"{s}\"", .{@tagName(img.loading)});
+        if (img.decoding != .none) try out.print(" decoding=\"{s}\"", .{@tagName(img.decoding)});
+        try out.writeByte('>');
+    }
+};

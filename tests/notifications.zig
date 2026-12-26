@@ -246,6 +246,9 @@ test "queueMany batches recipients across multi-row SQL inserts" {
     defer rows.deinit();
     try t.expect(try rows.next());
     try t.expectEqual(@as(i64, 130), try rows.int(0));
+
+    const once: queue.Options = .{ .unique = .{ .key = "storm", .ttl_ms = 60_000 } };
+    try t.expectError(error.InvalidUnique, d.queueMany(AlertJobs, &q, t.io, t.allocator, &recipients, Alert{ .code = 42 }, once));
 }
 
 fn migrate(conn: db.Conn) !void {
@@ -542,7 +545,7 @@ test "Identity account page links work in both mail formats with and without tra
     const email = "ada@example.test";
     var msg = auth.Message{ .purpose = .verify_email, .token = @splat('a'), .len = email.len };
     @memcpy(msg.address[0..email.len], email);
-    for ([_]auth.Purpose{ .verify_email, .reset_password }) |purpose| {
+    for ([_]auth.Purpose{ .verify_email, .reset_password, .change_email }) |purpose| {
         msg.purpose = purpose;
         for ([_]?Identity.Translations{ null, Identity.Translations.of(&lang, "Demo") }) |translations| {
             identity.translations = translations;
@@ -550,6 +553,7 @@ test "Identity account page links work in both mail formats with and without tra
             const sent = fake.find(Identity.Mail, email).?;
             try t.expect(std.mem.indexOf(u8, sent.text.?, "https://app.example.test/settings") != null);
             try t.expect(std.mem.indexOf(u8, sent.html.?, "href=\"https://app.example.test/settings\"") != null);
+            if (translations != null) try t.expect(std.mem.indexOf(u8, sent.text.?, if (purpose == .verify_email) " 1440 minutes" else " 60 minutes") != null);
         }
     }
 

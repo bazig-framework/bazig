@@ -103,20 +103,15 @@ fn insert(q: Sql, msg: queue.Message, opt: queue.Options, now: i64) !void {
 }
 
 /// Insert many jobs in multi-row SQL batches (up to 64 rows per statement) inside one transaction.
+/// `opt.unique` names a single job, so a batch rejects it with `error.InvalidUnique`.
 pub fn pushBatch(q: Sql, items: []const queue.Message, opt: queue.Options) !void {
     if (items.len == 0) return;
     try opt.validate();
+    if (opt.unique != null) return error.InvalidUnique;
     const limit = @min(65535, q.max_payload_bytes);
     for (items) |msg| {
         if (!queue.validName(msg.id) or msg.version == 0) return error.InvalidJob;
         if (msg.bytes.len > limit) return error.PayloadTooLarge;
-    }
-    if (opt.unique != null) {
-        var tx = if (!q.conn.inTransaction()) try q.conn.begin() else null;
-        defer if (tx) |*t| t.deinit();
-        for (items) |msg| try q.push(msg, opt);
-        if (tx) |*t| try t.commit();
-        return;
     }
     const now = q.clock.wallMs();
     const ready = try std.math.add(i64, now, opt.delay_ms);

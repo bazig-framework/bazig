@@ -370,6 +370,22 @@ class Projects(unittest.TestCase):
         self.assertIn('.name = "demo-site"', (existing / "build.zig").read_text())
         self.assertIn("/opt/demo-site/bin/demo-site", (existing / "deploy/demo-site.service").read_text())
 
+        # A conflict leaves the folder untouched, so the command works once it is resolved.
+        taken = self.cwd / "taken"
+        (taken / "src").mkdir(parents=True)
+        (taken / ".env").write_text("SECRET=1\n")
+        (taken / ".gitignore").write_text("*.log\n")
+        self.cli("new", "taken", "--minimal", ok=False)
+        self.assertEqual({".env", ".gitignore", "src"}, {p.name for p in taken.iterdir()})
+        self.assertEqual((taken / ".env").read_text(), "SECRET=1\n")
+        (taken / ".env").unlink()
+        kept = subprocess.run([CLI, "new", "taken", "--minimal"], cwd=self.cwd, text=True, capture_output=True, timeout=30)
+        self.assertEqual(0, kept.returncode, kept.stderr)
+        self.assertIn("kept your .gitignore", kept.stderr)
+        self.assertEqual((taken / ".gitignore").read_text(), "*.log\n")
+        self.assertTrue((taken / "src/main.zig").is_file())
+        self.assertEqual([], list(taken.glob(".bazig-new-*")))
+
         # Generate in-place with `bazig new .`.
         inplace = self.cwd / "my-existing-app"
         inplace.mkdir()
@@ -388,6 +404,10 @@ class Projects(unittest.TestCase):
         (inplace / "build.zig.zon").write_text(re.sub(r'\.path = "[^"]+"', '.path = "fake-fw"', zon))
         warn_res = subprocess.run([CLI, "routes"], cwd=inplace, text=True, capture_output=True, timeout=30)
         self.assertIn("differs from project Bazig version 9.9.9", warn_res.stderr)
+        (inplace / "build.zig.zon").write_text(re.sub(
+            r'\.path = "[^"]+"', '.url = "https://example.org/bazig/archive/refs/tags/v8.8.8.tar.gz", .hash = "x"', zon))
+        warn_res = subprocess.run([CLI, "routes"], cwd=inplace, text=True, capture_output=True, timeout=30)
+        self.assertIn("differs from project Bazig version 8.8.8", warn_res.stderr)
         self.cwd = saved_cwd
 
 

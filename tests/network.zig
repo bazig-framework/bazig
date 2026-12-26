@@ -1120,6 +1120,28 @@ test "default config uses epoll on Linux, rebinds cleanly on restart, and refuse
     try expectHello(after);
 }
 
+test "epoll workers share idle keep-alive connections" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var app = try b.Application.init(t.allocator, .{ .address = loopback });
+    defer app.deinit();
+    try app.get("/", hello);
+    app.finalize();
+    const server = try b.Server.start(&app, io);
+    defer server.deinit();
+    var conns: [64]std.Io.net.Stream = undefined;
+    var open: usize = 0;
+    defer for (conns[0..open]) |conn| conn.close(io);
+    for (&conns) |*conn| {
+        conn.* = try server.address().connect(io, .{ .mode = .stream });
+        open += 1;
+        try send(conn.*, "GET / HTTP/1.1\r\nHost: t\r\n\r\n");
+        var buf: [512]u8 = undefined;
+        var in = conn.reader(io, &buf);
+        t.allocator.free(try readReply(&in.interface));
+    }
+    for (server.slots) |*slot| try t.expect(slot.poll.?.next_fresh < conns.len / 2);
+}
+
 test "threaded backend closes keep-alive when all workers are busy instead of stalling" {
     var app = try b.Application.init(t.allocator, .{
         .address = loopback,

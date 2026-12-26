@@ -81,24 +81,29 @@ pub fn start(app: *const Application, io: Io) !*Server {
     var listener_open = false;
     errdefer if (listener_open) listener.deinit(io);
     if (use_epoll) {
-        const per_worker_socket = slots.len > 1 and app.config.reuse_port;
-        const first = try Poll.openListener(app.config.address, app.config.reuse_address, app.config.reuse_port, connections, true);
+        // One socket per worker: a shared one makes the kernel hand nearly every connection to one worker.
+        const reuse_port = slots.len > 1 or app.config.reuse_port;
+        if (reuse_port and !app.config.reuse_port) {
+            // SO_REUSEPORT would also let a second server in, so first bind without it.
+            // shortcut: servers starting at the same instant can both pass; use a lock file if that matters.
+            const probe = try Poll.openListener(app.config.address, app.config.reuse_address, false, connections, true);
+            _ = std.os.linux.close(probe.fd);
+        }
+        const first = try Poll.openListener(app.config.address, app.config.reuse_address, reuse_port, connections, true);
         listener = .{ .socket = .{ .handle = first.fd, .address = first.address }, .options = {} };
         listener_open = true;
         for (slots, 0..) |*slot, i| {
             slot.* = .{ .space = try Workspace.init(gpa, app.config) };
             errdefer slot.space.deinit();
             const count = connections / slots.len + @as(usize, @intFromBool(i < connections % slots.len));
-            const listen_fd = if (i == 0 or !per_worker_socket) first.fd else blk: {
+            const listen_fd = if (i == 0) first.fd else blk: {
                 const extra = try Poll.openListener(first.address, app.config.reuse_address, true, connections, true);
                 break :blk extra.fd;
             };
-            const owns = i != 0 and per_worker_socket;
-            errdefer if (owns) {
+            errdefer if (i != 0) {
                 _ = std.os.linux.close(listen_fd);
             };
-            const exclusive = slots.len > 1 and !per_worker_socket;
-            slot.poll = try Poll.init(gpa, io, count, app.config.header_ms, listen_fd, owns, exclusive);
+            slot.poll = try Poll.init(gpa, io, count, app.config.header_ms, listen_fd, i != 0);
             initialized += 1;
         }
     } else {

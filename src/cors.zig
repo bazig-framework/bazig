@@ -38,14 +38,18 @@ pub const Options = struct {
             if (std.ascii.eqlIgnoreCase(h.name, "access-control-request-method")) method = h.value;
             if (std.ascii.eqlIgnoreCase(h.name, "access-control-request-headers")) names = h.value;
         }
-        if (!o.any()) try res.set("vary", "origin");
-        const from = origin orelse return false;
-        const allowed = if (o.any()) "*" else for (o.origins) |item| {
-            if (std.ascii.eqlIgnoreCase(item, from)) break from;
-        } else return false;
-        try res.set("access-control-allow-origin", allowed);
-        if (o.credentials) try res.set("access-control-allow-credentials", "true");
-        if (!preflight) return false;
+        if (o.any()) {
+            try res.set("access-control-allow-origin", "*");
+        } else {
+            try res.set("vary", "origin");
+            const from = origin orelse return false;
+            for (o.origins) |item| {
+                if (std.ascii.eqlIgnoreCase(item, from)) break;
+            } else return false;
+            try res.set("access-control-allow-origin", from);
+            if (o.credentials) try res.set("access-control-allow-credentials", "true");
+        }
+        if (!preflight or origin == null) return false;
         res.set("access-control-allow-methods", method orelse return false) catch return false;
         if (names) |value| res.set("access-control-allow-headers", value) catch return false;
         try res.set("access-control-max-age", "600");

@@ -164,10 +164,12 @@ def main():
     clients = args.clients
     if not 1 <= clients <= 32:
         parser.error("--clients must be 1–32")
+    threaded = platform.system() != "Linux" or os.environ.get("BAZIG_EPOLL_CONNECTIONS") == "0"
+    workers = clients + 1 if threaded else clients
     exe = Path(__file__).resolve().parents[1] / "zig-out/bin" / (
         "bazig-api.exe" if os.name == "nt" else "bazig-api")
     env = dict(os.environ, APP_HOST="127.0.0.1", APP_PORT="0",
-               BAZIG_WORKERS=str(clients), BAZIG_REQUEST_MS="10000")
+               BAZIG_WORKERS=str(workers), BAZIG_REQUEST_MS="10000")
     started = perf_counter_ns()
     with subprocess.Popen([exe], stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=env) as child:
         try:
@@ -181,7 +183,7 @@ def main():
             report = {
                 "os": platform.platform(), "arch": platform.machine(),
                 "cpu": platform.processor(), "python": platform.python_version(),
-                "clients": clients, "workers": clients, "executable_bytes": exe.stat().st_size,
+                "clients": clients, "workers": workers, "executable_bytes": exe.stat().st_size,
                 "startup_ms": round(startup_ms, 2), "idle_bytes": idle, "results": [],
             }
             latencies = {}

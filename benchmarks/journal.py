@@ -95,11 +95,13 @@ def main():
     parser.add_argument("--mode", default="ReleaseSafe", help="label for the optimization mode of the build")
     args = parser.parse_args()
     clients = 4
+    threaded = platform.system() != "Linux" or os.environ.get("BAZIG_EPOLL_CONNECTIONS") == "0"
+    workers = clients + 1 if threaded else clients
     exe = Path(__file__).resolve().parents[1] / "zig-out/bin" / ("bazig-journal.exe" if os.name == "nt" else "bazig-journal")
     with tempfile.TemporaryDirectory(prefix="bazig journal bench ") as temp:
         database = Path(temp) / "journal.sqlite"
         env = dict(os.environ, DB_DATABASE=str(database), MEDIA_DIR=str(Path(temp) / "media"), APP_HOST="127.0.0.1",
-                   APP_PORT="0", APP_ENV="development", APP_DEBUG="false", BAZIG_WORKERS=str(clients))
+                   APP_PORT="0", APP_ENV="development", APP_DEBUG="false", BAZIG_WORKERS=str(workers))
         subprocess.run([exe, "migrate"], env=env, check=True, capture_output=True, timeout=60)
         seed(database, args.articles)
         started = perf_counter_ns()
@@ -119,7 +121,7 @@ def main():
                 report = {
                     "os": platform.platform(), "arch": platform.machine(), "cpu": platform.processor(),
                     "python": platform.python_version(), "mode": args.mode, "articles": args.articles,
-                    "clients": clients, "workers": clients, "executable_bytes": exe.stat().st_size,
+                    "clients": clients, "workers": workers, "executable_bytes": exe.stat().st_size,
                     "database_bytes": database.stat().st_size, "startup_ms": round(startup_ms, 2),
                     "idle_bytes": idle, "results": [],
                 }

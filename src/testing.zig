@@ -1,12 +1,40 @@
 const std = @import("std");
 const Application = @import("application.zig");
 const Workspace = @import("workspace.zig");
+const forms = @import("forms.zig");
 const http = @import("http.zig");
 
 pub const sweep = @import("sweep.zig").sweep;
 pub const SweepOptions = @import("sweep.zig").SweepOptions;
 pub const Fault = @import("sweep.zig").Fault;
 pub const Faults = @import("sweep.zig").Faults;
+
+pub const UploadFile = struct {
+    field: []const u8,
+    filename: []const u8,
+    content_type: []const u8 = "application/octet-stream",
+    data: []const u8,
+};
+
+const multipart_boundary = "BazigTestBoundary7MA4YWxkTrZu0gW";
+
+fn encodeMultipart(gpa: std.mem.Allocator, fields: []const forms.Field, files: []const UploadFile) ![]u8 {
+    var out: std.Io.Writer.Allocating = .init(gpa);
+    errdefer out.deinit();
+    const w = &out.writer;
+    for (fields) |f| {
+        try w.print("--{s}\r\nContent-Disposition: form-data; name=\"{s}\"\r\n\r\n{s}\r\n", .{ multipart_boundary, f.key, f.value });
+    }
+    for (files) |file| {
+        try w.print("--{s}\r\nContent-Disposition: form-data; name=\"{s}\"; filename=\"{s}\"\r\nContent-Type: {s}\r\n\r\n", .{
+            multipart_boundary, file.field, file.filename, file.content_type,
+        });
+        try w.writeAll(file.data);
+        try w.writeAll("\r\n");
+    }
+    try w.print("--{s}--\r\n", .{multipart_boundary});
+    return out.toOwnedSlice();
+}
 
 pub const Client = struct {
     app: *const Application,
@@ -28,6 +56,12 @@ pub const Client = struct {
 
     pub fn postJson(client: Client, path: []const u8, body: []const u8) !Response {
         return client.request(.POST, path, body, &.{.{ .name = "Content-Type", .value = "application/json" }});
+    }
+
+    pub fn upload(client: Client, path: []const u8, fields: []const forms.Field, files: []const UploadFile) !Response {
+        const body = try encodeMultipart(client.gpa, fields, files);
+        defer client.gpa.free(body);
+        return client.request(.POST, path, body, &.{.{ .name = "Content-Type", .value = "multipart/form-data; boundary=" ++ multipart_boundary }});
     }
 
     pub fn request(client: Client, method: std.http.Method, path: []const u8, payload: []const u8, headers: []const std.http.Header) !Response {
@@ -79,6 +113,12 @@ pub const Browser = struct {
 
     pub fn postForm(browser: *Browser, path: []const u8, body: []const u8) !Response {
         return browser.request(.POST, path, body, &.{.{ .name = "Content-Type", .value = "application/x-www-form-urlencoded" }});
+    }
+
+    pub fn upload(browser: *Browser, path: []const u8, fields: []const forms.Field, files: []const UploadFile) !Response {
+        const body = try encodeMultipart(browser.client.gpa, fields, files);
+        defer browser.client.gpa.free(body);
+        return browser.request(.POST, path, body, &.{.{ .name = "Content-Type", .value = "multipart/form-data; boundary=" ++ multipart_boundary }});
     }
 
     pub fn request(browser: *Browser, method: std.http.Method, path: []const u8, payload: []const u8, headers: []const std.http.Header) !Response {

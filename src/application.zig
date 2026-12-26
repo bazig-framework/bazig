@@ -100,10 +100,10 @@ pub fn named(app: *Application, method: std.http.Method, pattern: []const u8, na
 pub fn upload(app: *Application, method: std.http.Method, pattern: []const u8, name: []const u8, limits: @import("multipart.zig").Limits, handler: routing.Handler) !void {
     if (app.frozen) return error.Frozen;
     if (app.config.body_bytes < 4096) return error.BodyBufferTooSmall;
-    if (limits.max_bytes == 0 or limits.temp_dir.len == 0) return error.InvalidUpload;
+    if (limits.max_bytes == 0 or limits.temp_dir.len == 0 or limits.max_files == 0) return error.InvalidUpload;
     const dir = try app.gpa.dupe(u8, limits.temp_dir);
     errdefer app.gpa.free(dir);
-    try routing.register(&app.routes, app.gpa, method, pattern, name, handler, .{ .max_bytes = limits.max_bytes, .temp_dir = dir });
+    try routing.register(&app.routes, app.gpa, method, pattern, name, handler, .{ .max_bytes = limits.max_bytes, .temp_dir = dir, .max_files = limits.max_files });
 }
 
 pub fn sse(app: *Application, pattern: []const u8, name: []const u8, limits: @import("sse.zig").Limits, handler: routing.Handler) !void {

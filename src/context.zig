@@ -25,6 +25,8 @@ services: ?Application.Service = null,
 /// The parsed body of a route registered with `app.upload`, valid until the request ends.
 upload: ?*@import("multipart.zig").Upload = null,
 describe: ?@import("contract.zig").Describe = null,
+error_handler: ?@import("routing.zig").Handler = null, // internal
+in_error_handler: bool = false, // internal
 
 /// Returns `error.MissingService` when nothing of type `T` was provided. Concurrent requests share
 /// the returned pointer.
@@ -153,18 +155,32 @@ pub fn validateJson(ctx: *Context, comptime T: type) !?T {
     return @import("validation.zig").read(ctx, T);
 }
 
+/// Reply with `status` through `app.onError` if registered, otherwise send `fallback` as plain text.
+pub fn refuse(ctx: *Context, status: std.http.Status, fallback: []const u8) !void {
+    ctx.status = status;
+    if (!ctx.in_error_handler) if (ctx.error_handler) |hook| {
+        ctx.in_error_handler = true;
+        defer ctx.in_error_handler = false;
+        hook(ctx) catch |err| {
+            if (ctx.response.committed or ctx.response.deferred) return err;
+            std.log.warn("error handler failed on request {d}: {t}", .{ ctx.request_id, err });
+            ctx.response.dropBodyHeaders();
+        };
+        if (ctx.response.committed or ctx.response.deferred) return;
+    };
+    try ctx.text(fallback);
+}
+
 /// Null once it has replied 415 or 400. The form lives in request storage.
 pub fn form(ctx: *Context) !?forms.Form {
     var media = std.mem.splitScalar(u8, ctx.header("content-type") orelse "", ';');
     if (!std.ascii.eqlIgnoreCase(std.mem.trim(u8, media.first(), " \t"), "application/x-www-form-urlencoded")) {
-        ctx.status = .unsupported_media_type;
-        try ctx.text("Expected a URL-encoded form");
+        try ctx.refuse(.unsupported_media_type, "Expected a URL-encoded form");
         return null;
     }
     return forms.parse(ctx.allocator(), ctx.body) catch |err| {
         if (err == error.OutOfMemory) return err;
-        ctx.status = .bad_request;
-        try ctx.text("Invalid form");
+        try ctx.refuse(.bad_request, if (err == error.TooManyFields) "Too many form fields" else "Invalid form");
         return null;
     };
 }
@@ -173,8 +189,7 @@ pub fn form(ctx: *Context) !?forms.Form {
 pub fn queryParams(ctx: *Context) !?forms.Form {
     return forms.parse(ctx.allocator(), ctx.query) catch |err| {
         if (err == error.OutOfMemory) return err;
-        ctx.status = .bad_request;
-        try ctx.text("Invalid query string");
+        try ctx.refuse(.bad_request, if (err == error.TooManyFields) "Too many query parameters" else "Invalid query string");
         return null;
     };
 }

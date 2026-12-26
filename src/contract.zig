@@ -110,9 +110,9 @@ pub const ProblemDetails = struct {
 /// The message must live until the request ends.
 pub const Describe = *const fn (*Context, FieldError) anyerror!?[]const u8;
 
-/// `file` lives until the response is sent unless kept.
+/// `file` and `files` live until the response is sent unless kept.
 pub fn Multipart(comptime T: type) type {
-    return struct { fields: T, file: ?*multipart.File };
+    return struct { fields: T, file: ?*multipart.File, files: []multipart.File = &.{} };
 }
 
 pub fn Contract(comptime spec: Spec) type {
@@ -255,7 +255,7 @@ fn decode(comptime spec: Spec, ctx: *Context, input: anytype) !bool {
             .multipart => |T| {
                 const upload = ctx.upload orelse break :fail .{ .unsupported = "expected_multipart" };
                 switch (upload.form.decode(T)) {
-                    .valid => |value| input.body = .{ .fields = value, .file = if (upload.file) |*file| file else null },
+                    .valid => |value| input.body = .{ .fields = value, .file = if (upload.file) |*file| file else null, .files = upload.files },
                     .invalid => |p| break :fail .{ .invalid = .{ .in = .body, .field = p.field, .code = p.code, .limits = validation.limits(T, p.field) } },
                 }
             },

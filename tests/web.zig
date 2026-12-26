@@ -34,13 +34,16 @@ test "browser forms decode UTF-8, reject malformed bodies and redirect locally" 
         .{ "title=Zig+%26+%3Cb%3E%C3%A9", "Zig &amp; &lt;b&gt;é" },
         .{ "title=%2B+b", "+ b" },
         .{ "other=1&title=%22q%22+%27s%27", "&quot;q&quot; &#39;s&#39;" },
+        .{ "title=trailing&", "trailing" },
+        .{ "&title=leading&&other=1", "leading" },
+        .{ "title=first&title=second", "first" },
     }) |case| {
         var valid = try client.postForm("/", case[0]);
         defer valid.deinit();
         try valid.expectStatus(.ok);
         try valid.expectBody(case[1]);
     }
-    for ([_][]const u8{ "title=%", "title=%xx", "title=%ff", "title=a%00b", "title=x&title=y", "=x" }) |raw| {
+    for ([_][]const u8{ "title=%", "title=%xx", "title=%ff", "title=a%00b", "=x" }) |raw| {
         var invalid = try client.postForm("/", raw);
         defer invalid.deinit();
         try invalid.expectStatus(.bad_request);
@@ -77,6 +80,26 @@ test "escape formats HTML text and attributes" {
     var buffer: [128]u8 = undefined;
     const out = try std.fmt.bufPrint(&buffer, "<a title=\"{f}\">{f}</a>", .{ b.escape("\"x\" & 'y'"), b.escape("<script>") });
     try t.expectEqualStrings("<a title=\"&quot;x&quot; &amp; &#39;y&#39;\">&lt;script&gt;</a>", out);
+}
+
+test "forms iterate repeated fields and report TooManyFields past the limit" {
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    const form = try b.forms.parse(arena.allocator(), "species=cat&other=1&species=dog&species=bird&");
+    try t.expectEqualStrings("cat", form.get("species").?);
+    var values = form.all("species");
+    try t.expectEqualStrings("cat", values.next().?);
+    try t.expectEqualStrings("dog", values.next().?);
+    try t.expectEqualStrings("bird", values.next().?);
+    try t.expect(values.next() == null);
+
+    var many: std.Io.Writer.Allocating = .init(t.allocator);
+    defer many.deinit();
+    for (0..b.forms.max_fields + 1) |i| {
+        if (i != 0) try many.writer.writeByte('&');
+        try many.writer.print("k{d}=v", .{i});
+    }
+    try t.expectError(error.TooManyFields, b.forms.parse(arena.allocator(), many.written()));
 }
 
 const Signup = struct {

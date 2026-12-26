@@ -39,5 +39,8 @@ fn readInput(io: Io, ended: *Io.Event) void {
     defer ended.set(io);
     var buffer: [64]u8 = undefined;
     var input = Io.File.stdin().readerStreaming(io, &buffer);
-    _ = input.interface.takeByte() catch return;
+    _ = input.interface.takeByte() catch |err| {
+        if (err == error.EndOfStream) std.log.info("standard input closed, stopping", .{});
+        return;
+    };
 }

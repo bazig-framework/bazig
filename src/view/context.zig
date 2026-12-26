@@ -4,7 +4,7 @@ const Context = @This();
 const eq = std.ascii.eqlIgnoreCase;
 const spaces = " \t\n\r\x0c";
 const Error = error{UnsupportedHtml};
-pub const Output = enum { write, attribute, url, assetUrl, urlSegment, rootSegment, srcset };
+pub const Output = enum { write, attribute, url, assetUrl, urlSegment, rootSegment, srcset, styleNumber };
 
 mode: enum { text, quoted, rcdata, cond_attr, cond_attr_after } = .text,
 tag: []const u8 = "",
@@ -13,6 +13,7 @@ quote: u8 = 0,
 empty: bool = false,
 url_prefix: bool = false,
 url_root: bool = false,
+style_ok: bool = false,
 tag_has_http_equiv: bool = false,
 tag_saw_meta_content: bool = false,
 tag_link_nav: bool = false,
@@ -39,6 +40,79 @@ fn safeUrlPrefix(prefix: []const u8) bool {
     return true;
 }
 
+const css_units = [_][]const u8{
+    "%",   "px",  "em",  "rem", "vw",  "vh",  "vmin", "vmax", "dvw",  "dvh",
+    "svw", "svh", "lvw", "lvh", "cqw", "cqh", "ch",   "ex",   "cap",  "ic",
+    "cm",  "mm",  "in",  "pt",  "pc",  "deg", "rad",  "grad", "turn", "fr",
+    "ms",  "s",
+};
+
+fn containsIgnoreCase(haystack: []const u8, needle: []const u8) bool {
+    if (needle.len == 0 or haystack.len < needle.len) return false;
+    for (0..haystack.len - needle.len + 1) |i| {
+        if (eq(haystack[i .. i + needle.len], needle)) return true;
+    }
+    return false;
+}
+
+fn hasForbiddenCss(s: []const u8) bool {
+    for (s, 0..) |c, i| {
+        if ((c < ' ' and c != '\t' and c != '\n' and c != '\r') or c == 0x7f or
+            c == '\\' or c == '<' or c == '>' or c == '{' or c == '}' or c == '@') return true;
+        if (c == '/' and i + 1 < s.len and s[i + 1] == '*') return true;
+        if (c == '*' and i + 1 < s.len and s[i + 1] == '/') return true;
+    }
+    return containsIgnoreCase(s, "url(") or containsIgnoreCase(s, "expression(") or
+        containsIgnoreCase(s, "behavior") or containsIgnoreCase(s, "-moz-binding");
+}
+
+fn validCssPropName(input: []const u8) bool {
+    const name = std.mem.trim(u8, input, spaces);
+    if (name.len == 0) return false;
+    if (!std.ascii.isAlphabetic(name[0]) and name[0] != '-') return false;
+    for (name) |c| if (!std.ascii.isAlphanumeric(c) and c != '-') return false;
+    return true;
+}
+
+fn safeStylePrefix(chunk: []const u8, continued: bool) bool {
+    if (hasForbiddenCss(chunk)) return false;
+    var parts = std.mem.splitScalar(u8, chunk, ';');
+    var first = true;
+    while (parts.next()) |part| {
+        const is_last = parts.rest().len == 0 and (chunk.len == 0 or chunk[chunk.len - 1] != ';');
+        if (is_last) {
+            if (first and continued) {
+                return std.mem.findScalar(u8, part, ':') == null;
+            }
+            const colon = std.mem.findScalar(u8, part, ':') orelse return false;
+            return validCssPropName(part[0..colon]);
+        }
+        if (first and continued) {
+            if (std.mem.findScalar(u8, part, ':') != null) return false;
+        } else {
+            const trimmed = std.mem.trim(u8, part, spaces);
+            if (trimmed.len > 0) {
+                const colon = std.mem.findScalar(u8, trimmed, ':') orelse return false;
+                if (!validCssPropName(trimmed[0..colon])) return false;
+            }
+        }
+        first = false;
+    }
+    return false;
+}
+
+fn safeStyleFollowing(following: []const u8, quote: u8) bool {
+    var i: usize = 0;
+    while (i < following.len) : (i += 1) {
+        const c = following[i];
+        if (c == quote or c == ';' or c == ',' or c == ')' or c == '/' or std.mem.findScalar(u8, spaces, c) != null) {
+            const unit = following[0..i];
+            return unit.len == 0 or oneOf(unit, &css_units);
+        }
+    }
+    return false;
+}
+
 pub fn output(ctx: *Context, following: []const u8) ?Output {
     switch (ctx.mode) {
         .text => return .write,
@@ -58,6 +132,11 @@ pub fn output(ctx: *Context, following: []const u8) ?Output {
         if (ctx.tag_has_http_equiv) return null;
         ctx.tag_saw_meta_content = true;
         return .attribute;
+    }
+
+    if (eq(name, "style")) {
+        if (ctx.style_ok and safeStyleFollowing(following, ctx.quote)) return .styleNumber;
+        return null;
     }
 
     const whole = ctx.empty and following.len > 0 and following[0] == ctx.quote;
@@ -114,12 +193,17 @@ pub fn consume(ctx: *Context, bytes: []const u8) Error!void {
                     break;
                 };
             }
+            if (ctx.style_ok) {
+                ctx.style_ok = safeStylePrefix(rest, true);
+            }
             return;
         };
         if (ctx.url_prefix) {
             for (rest[0..end]) |c| if (c <= ' ' or c == 0x7f or c == '\\') return error.UnsupportedHtml;
         }
+        if (ctx.style_ok and hasForbiddenCss(rest[0..end])) return error.UnsupportedHtml;
         ctx.url_prefix = false;
+        ctx.style_ok = false;
         ctx.mode = .text;
         rest = try ctx.attributes(rest[end + 1 ..]);
     } else if (ctx.mode == .rcdata) rest = try ctx.raw(rest, true);
@@ -192,6 +276,7 @@ fn attributes(ctx: *Context, bytes: []const u8) Error![]const u8 {
                 ctx.empty = rest.len == 0;
                 ctx.url_prefix = isNavUrlAttr(ctx.tag, ctx.attr) and safeUrlPrefix(rest);
                 ctx.url_root = rest.len == 1;
+                ctx.style_ok = eq(ctx.attr, "style") and safeStylePrefix(rest, false);
                 return "";
             };
             const val = rest[0..end];

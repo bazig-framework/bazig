@@ -501,3 +501,213 @@ test "S3 retries a lost reply but never repeats the completion of an upload" {
     try t.expectError(error.HttpConnectionClosing, s3.disk().put("big", large));
     try server.await(t.io);
 }
+
+fn fakePngHeader(w: u32, h: u32) [24]u8 {
+    var out = [24]u8{ 0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n', 0, 0, 0, 13, 'I', 'H', 'D', 'R', 0, 0, 0, 0, 0, 0, 0, 0 };
+    std.mem.writeInt(u32, out[16..20], w, .big);
+    std.mem.writeInt(u32, out[20..24], h, .big);
+    return out;
+}
+
+fn fakeWebpVp8x(w: u32, h: u32) [30]u8 {
+    var out: [30]u8 = @splat(0);
+    @memcpy(out[0..4], "RIFF");
+    std.mem.writeInt(u32, out[4..8], 22, .little);
+    @memcpy(out[8..16], "WEBPVP8X");
+    std.mem.writeInt(u32, out[16..20], 10, .little);
+    const wm = w - 1;
+    const hm = h - 1;
+    out[24] = @truncate(wm);
+    out[25] = @truncate(wm >> 8);
+    out[26] = @truncate(wm >> 16);
+    out[27] = @truncate(hm);
+    out[28] = @truncate(hm >> 8);
+    out[29] = @truncate(hm >> 16);
+    return out;
+}
+
+test "images sniff formats and read bounded dimensions across PNG, GIF, WebP and JPEG" {
+    const img = storage.images;
+    const png = fakePngHeader(1200, 800);
+    try t.expectEqual(.png, img.sniff(&png).?);
+    try t.expectEqualDeep(img.Dimensions{ .width = 1200, .height = 800 }, img.dimensions(&png).?);
+
+    const gif = [_]u8{ 'G', 'I', 'F', '8', '9', 'a', 0x40, 0x01, 0xf0, 0x00 };
+    try t.expectEqual(.gif, img.sniff(&gif).?);
+    try t.expectEqualDeep(img.Dimensions{ .width = 320, .height = 240 }, img.dimensions(&gif).?);
+
+    const webp_x = fakeWebpVp8x(640, 480);
+    try t.expectEqual(.webp, img.sniff(&webp_x).?);
+    try t.expectEqualDeep(img.Dimensions{ .width = 640, .height = 480 }, img.dimensions(&webp_x).?);
+
+    var webp_l: [25]u8 = @splat(0);
+    @memcpy(webp_l[0..4], "RIFF");
+    @memcpy(webp_l[8..16], "WEBPVP8L");
+    webp_l[20] = 0x2f;
+    const packed_bits: u32 = (399) | (@as(u32, 299) << 14);
+    std.mem.writeInt(u32, webp_l[21..25], packed_bits, .little);
+    try t.expectEqualDeep(img.Dimensions{ .width = 400, .height = 300 }, img.dimensions(&webp_l).?);
+
+    var webp_lossy: [30]u8 = @splat(0);
+    @memcpy(webp_lossy[0..4], "RIFF");
+    @memcpy(webp_lossy[8..16], "WEBPVP8 ");
+    webp_lossy[23] = 0x9d;
+    webp_lossy[24] = 0x01;
+    webp_lossy[25] = 0x2a;
+    std.mem.writeInt(u16, webp_lossy[26..28], 800, .little);
+    std.mem.writeInt(u16, webp_lossy[28..30], 600, .little);
+    try t.expectEqualDeep(img.Dimensions{ .width = 800, .height = 600 }, img.dimensions(&webp_lossy).?);
+
+    // JPEG with an APP1 segment before SOF0.
+    const jpeg = [_]u8{
+        0xff, 0xd8,
+        0xff, 0xe1,
+        0x00, 0x06,
+        'E',  'x',
+        'i',  'f',
+        0xff, 0xc0,
+        0x00, 0x0b,
+        0x08,
+        0x03, 0x20, // height = 800
+        0x04, 0xb0, // width = 1200
+        0x03, 0x01,
+        0x11, 0x00,
+    };
+    try t.expectEqual(.jpeg, img.sniff(&jpeg).?);
+    try t.expectEqualDeep(img.Dimensions{ .width = 1200, .height = 800 }, img.dimensions(&jpeg).?);
+
+    try t.expect(img.sniff("not an image") == null);
+    try t.expect(img.dimensions(&fakePngHeader(0, 100)) == null);
+    try t.expect(img.dimensions(jpeg[0..14]) == null);
+    try t.expect(img.dimensions(webp_x[0..18]) == null);
+}
+
+const MockResize = struct {
+    calls: usize = 0,
+    fail_on_call: ?usize = null,
+    saw_strip: bool = false,
+    saw_rotate: bool = false,
+
+    fn runner(self: *MockResize) storage.images.Runner {
+        return .{ .ptr = self, .runFn = run };
+    }
+
+    fn run(ptr: *anyopaque, _: std.mem.Allocator, io: std.Io, req: storage.images.ResizeRequest) anyerror!void {
+        const self: *MockResize = @ptrCast(@alignCast(ptr));
+        self.calls += 1;
+        self.saw_strip = req.strip_metadata;
+        self.saw_rotate = req.auto_rotate;
+        if (self.fail_on_call) |n| if (self.calls == n) return error.ImageProcessorFailed;
+        const h = @max(@as(u32, 1), (req.width * 2) / 3);
+        const bytes = fakeWebpVp8x(req.width, h);
+        try req.work_dir.writeFile(io, .{ .sub_path = req.output_name, .data = &bytes });
+    }
+};
+
+fn processWithMock(gpa: std.mem.Allocator) !void {
+    var work = t.tmpDir(.{ .iterate = true });
+    defer work.cleanup();
+    var fake = storage.Fake.init(gpa, 4096);
+    defer fake.deinit();
+    const d = fake.disk();
+    const src = fakePngHeader(600, 400);
+    try d.put("uploads/pet.png", &src);
+
+    var mock: MockResize = .{};
+    var res = try storage.images.process(gpa, t.io, d, work.dir, "uploads/pet.png", "photos/42", &.{ 1200, 400, 800 }, .{
+        .runner = mock.runner(),
+    });
+    defer res.deinit(gpa);
+    try t.expect(mock.saw_strip);
+    try t.expect(mock.saw_rotate);
+    try t.expectEqual(.png, res.source_format);
+    try t.expectEqual(600, res.source_width);
+    try t.expectEqual(2, res.variants.len);
+    try t.expectEqualStrings("photos/42/w400.webp", res.variants[0].key);
+    try t.expectEqual(400, res.variants[0].width);
+    try t.expectEqualStrings("photos/42/w600.webp", res.variants[1].key);
+    try t.expectEqual(600, res.variants[1].width);
+    try fake.expectExists("photos/42/w400.webp");
+    try fake.expectExists("photos/42/w600.webp");
+
+    var it = work.dir.iterate();
+    try t.expect(try it.next(t.io) == null);
+}
+
+test "images.process clamps widths, cleans temp files and survives allocation failures" {
+    try t.checkAllAllocationFailures(t.allocator, processWithMock, .{});
+}
+
+test "images.process cleans up partial variants and temp files on failure" {
+    var work = t.tmpDir(.{ .iterate = true });
+    defer work.cleanup();
+    var fake = storage.Fake.init(t.allocator, 4096);
+    defer fake.deinit();
+    const d = fake.disk();
+    try d.put("uploads/pet.png", &fakePngHeader(1200, 800));
+    try d.put("uploads/text.txt", "not a photo at all");
+
+    try t.expectError(error.UnsupportedImage, storage.images.process(t.allocator, t.io, d, work.dir, "uploads/text.txt", "photos/1", &.{400}, .{}));
+
+    var mock: MockResize = .{ .fail_on_call = 2 };
+    try t.expectError(error.ImageProcessorFailed, storage.images.process(t.allocator, t.io, d, work.dir, "uploads/pet.png", "photos/9", &.{ 400, 800 }, .{
+        .runner = mock.runner(),
+    }));
+    try fake.expectMissing("photos/9/w400.webp");
+    try fake.expectMissing("photos/9/w800.webp");
+    var it = work.dir.iterate();
+    try t.expect(try it.next(t.io) == null);
+}
+
+test "images.process runs vipsthumbnail and ffmpeg and strips metadata by default" {
+    var work = t.tmpDir(.{ .iterate = true });
+    defer work.cleanup();
+    const gen = std.process.run(t.allocator, t.io, .{
+        .argv = &.{ "ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", "color=c=blue:s=320x200", "-frames:v", "1", "seed.jpg" },
+        .cwd = .{ .dir = work.dir },
+    }) catch return error.SkipZigTest;
+    defer t.allocator.free(gen.stdout);
+    defer t.allocator.free(gen.stderr);
+    if (!gen.term.success()) return error.SkipZigTest;
+
+    const raw_seed = try work.dir.readFileAlloc(t.io, "seed.jpg", t.allocator, .limited(1024 * 1024));
+    defer t.allocator.free(raw_seed);
+    try work.dir.deleteFile(t.io, "seed.jpg");
+    // Inject a standard JPEG COM metadata segment right after SOI to verify stripping.
+    const com = "\xff\xfe\x00\x10HOME_GPS_45_73";
+    const seed = try t.allocator.alloc(u8, raw_seed.len + com.len);
+    defer t.allocator.free(seed);
+    @memcpy(seed[0..2], raw_seed[0..2]);
+    @memcpy(seed[2 .. 2 + com.len], com);
+    @memcpy(seed[2 + com.len ..], raw_seed[2..]);
+    try t.expect(std.mem.find(u8, seed, "HOME_GPS_45_73") != null);
+
+    var fake = storage.Fake.init(t.allocator, 2 * 1024 * 1024);
+    defer fake.deinit();
+    const d = fake.disk();
+    try d.put("raw/cat.jpg", seed);
+
+    for ([_]storage.images.Tool{ .ffmpeg, .vipsthumbnail }) |tool| {
+        const prefix = if (tool == .ffmpeg) "out/ff" else "out/vips";
+        var res = storage.images.process(t.allocator, t.io, d, work.dir, "raw/cat.jpg", prefix, &.{ 160, 640 }, .{
+            .tool = tool,
+            .format = .jpeg,
+        }) catch |err| switch (err) {
+            error.FileNotFound => continue,
+            else => return err,
+        };
+        defer res.deinit(t.allocator);
+        try t.expectEqual(2, res.variants.len);
+        try t.expectEqual(160, res.variants[0].width);
+        try t.expectEqual(100, res.variants[0].height);
+        try t.expectEqual(320, res.variants[1].width);
+        try t.expectEqual(200, res.variants[1].height);
+        for (res.variants) |v| {
+            const out_bytes = try d.get(t.allocator, v.key, 1024 * 1024);
+            defer t.allocator.free(out_bytes);
+            try t.expect(std.mem.find(u8, out_bytes, "HOME_GPS_45_73") == null);
+        }
+    }
+    var it = work.dir.iterate();
+    try t.expect(try it.next(t.io) == null);
+}

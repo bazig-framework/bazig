@@ -6,6 +6,7 @@ pub const Fake = @import("fake.zig");
 /// Tests only.
 pub const Faulty = @import("faulty.zig");
 pub const S3 = @import("s3.zig");
+pub const images = @import("images.zig");
 const Key = []const u8;
 pub const Metadata = struct { size: u64 };
 pub const Options = struct {

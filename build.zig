@@ -53,7 +53,7 @@ pub fn build(b: *std.Build) void {
         },
     });
 
-    const assets = b.addModule("bazig_assets", .{
+    const assets_module = b.addModule("bazig_assets", .{
         .root_source_file = b.path("src/assets/root.zig"),
         .target = target,
         .optimize = optimize,
@@ -404,6 +404,7 @@ pub fn build(b: *std.Build) void {
             .{ .name = "bazig", .module = bazig },
             .{ .name = "bazig_services", .module = services },
             .{ .name = "bazig_queue", .module = queue },
+            .{ .name = "bazig_storage", .module = storage },
         },
     }) });
     const run_queue = b.addRunArtifact(queue_tests);
@@ -588,7 +589,7 @@ pub fn build(b: *std.Build) void {
     });
     cli.root_module.addImport("i18n_catalog", i18n_catalog);
     cli.root_module.addImport("bazig_db", db);
-    cli.root_module.addImport("bazig_assets", assets);
+    cli.root_module.addImport("bazig_assets", assets_module);
     inline for (.{ "en", "fr" }) |locale| {
         cli.root_module.addAnonymousImport(locale ++ "_auth", .{ .root_source_file = b.path("src/i18n/lang/" ++ locale ++ "/auth.json") });
     }
@@ -723,7 +724,7 @@ pub fn build(b: *std.Build) void {
             .{ .name = "bazig", .module = bazig },
             .{ .name = "bazig_sqlite", .module = sqlite },
             .{ .name = "bazig_services", .module = services },
-            .{ .name = "bazig_assets", .module = assets },
+            .{ .name = "bazig_assets", .module = assets_module },
             .{ .name = "bazig_i18n", .module = i18n },
             .{ .name = "bazig_view", .module = view },
             .{ .name = "lang", .module = langs.compile(b.path("examples/journal/resources/lang"), "en") },
@@ -884,7 +885,7 @@ pub fn build(b: *std.Build) void {
             .{ .name = "bazig_mail", .module = mail },
             .{ .name = "bazig_notifications", .module = notifications },
             .{ .name = "bazig_services", .module = services },
-            .{ .name = "bazig_assets", .module = assets },
+            .{ .name = "bazig_assets", .module = assets_module },
             .{ .name = "bazig_i18n", .module = i18n },
             .{ .name = "bazig_inertia", .module = inertia_module },
             .{ .name = "lang", .module = langs.compile(b.path("examples/fullstack/resources/lang"), "en") },
@@ -1038,7 +1039,7 @@ pub fn build(b: *std.Build) void {
             .target = target,
             .optimize = optimize,
             .imports = &.{
-                .{ .name = "bazig_assets", .module = assets },
+                .{ .name = "bazig_assets", .module = assets_module },
                 .{ .name = "bazig", .module = bazig },
             },
         }) });
@@ -1193,7 +1194,7 @@ pub fn build(b: *std.Build) void {
         .optimize = optimize,
         .imports = &.{
             .{ .name = "bazig", .module = bazig },
-            .{ .name = "bazig_assets", .module = assets },
+            .{ .name = "bazig_assets", .module = assets_module },
             .{ .name = "bazig_i18n", .module = i18n },
             .{ .name = "lang", .module = vue_spa_lang },
         },
@@ -1225,7 +1226,7 @@ pub fn build(b: *std.Build) void {
         .optimize = optimize,
         .imports = &.{
             .{ .name = "bazig", .module = bazig },
-            .{ .name = "bazig_assets", .module = assets },
+            .{ .name = "bazig_assets", .module = assets_module },
             .{ .name = "bazig_i18n", .module = i18n },
             .{ .name = "bazig_inertia", .module = inertia_module },
             .{ .name = "lang", .module = vue_inertia_lang },
@@ -1286,6 +1287,112 @@ pub fn build(b: *std.Build) void {
 pub fn views(b: *std.Build, dep: *std.Build.Dependency) ViewCompiler {
     return viewCompiler(b, dep.path("src/view/main.zig"), dep.module("bazig_view"));
 }
+
+pub fn assets(b: *std.Build, dep: *std.Build.Dependency) AssetBundler {
+    return .{ .b = b, .assets_mod = dep.module("bazig_assets") };
+}
+
+pub const AssetFolderOptions = struct {
+    fingerprint: bool = true,
+    exclude: []const []const u8 = &.{},
+    unfingerprinted: []const []const u8 = &.{},
+};
+
+pub const AssetBundler = struct {
+    b: *std.Build,
+    assets_mod: *std.Build.Module,
+
+    /// Recursively embed static files under `dir_path` (relative to the build root, including
+    /// folders outside `src/`) into a Zig module exporting `pub const inputs: []const bazig_assets.Input`.
+    pub fn folder(self: AssetBundler, dir_path: []const u8, options: AssetFolderOptions) *std.Build.Module {
+        const b = self.b;
+        const gpa = b.allocator;
+        const io = b.graph.io;
+        var root_dir = b.root.openDir(io, dir_path, .{ .iterate = true }) catch |err|
+            std.debug.panic("cannot open assets folder '{s}': {t}", .{ dir_path, err });
+        defer root_dir.close(io);
+
+        const Discovered = struct { name: []const u8, full: []const u8 };
+        var found: std.ArrayList(Discovered) = .empty;
+        collectAssets(b, root_dir, dir_path, "", options.exclude, &found);
+        std.mem.sort(Discovered, found.items, {}, struct {
+            fn less(_: void, lhs: Discovered, rhs: Discovered) bool {
+                return std.mem.lessThan(u8, lhs.name, rhs.name);
+            }
+        }.less);
+        if (found.items.len > 4096) std.debug.panic("assets folder '{s}' exceeds 4096 files", .{dir_path});
+
+        var src: std.ArrayList(u8) = .empty;
+        src.appendSlice(gpa, "const bazig_assets = @import(\"bazig_assets\");\n") catch @panic("OOM");
+        src.appendSlice(gpa, "pub const inputs: []const bazig_assets.Input = &.{\n") catch @panic("OOM");
+        for (found.items, 0..) |item, i| {
+            var fp = options.fingerprint;
+            if (fp) {
+                for (options.unfingerprinted) |plain| {
+                    if (std.mem.eql(u8, item.name, plain)) {
+                        fp = false;
+                        break;
+                    }
+                }
+            }
+            const line = std.fmt.allocPrint(
+                gpa,
+                "    .{{ .name = \"{f}\", .bytes = @embedFile(\"a{d}\"), .fingerprint = {} }},\n",
+                .{ std.zig.fmtString(item.name), i, fp },
+            ) catch @panic("OOM");
+            src.appendSlice(gpa, line) catch @panic("OOM");
+        }
+        src.appendSlice(gpa, "};\n") catch @panic("OOM");
+
+        const wf = b.addWriteFiles();
+        const generated = wf.add("assets.zig", src.items);
+        const mod = b.createModule(.{
+            .root_source_file = generated,
+            .imports = &.{.{ .name = "bazig_assets", .module = self.assets_mod }},
+        });
+        for (found.items, 0..) |item, i| {
+            const import_name = std.fmt.allocPrint(gpa, "a{d}", .{i}) catch @panic("OOM");
+            mod.addAnonymousImport(import_name, .{ .root_source_file = b.path(item.full) });
+        }
+        return mod;
+    }
+
+    fn isExcluded(rel: []const u8, exclude: []const []const u8) bool {
+        for (exclude) |raw| {
+            const prefix = std.mem.trimEnd(u8, raw, "/");
+            if (prefix.len == 0) continue;
+            if (std.mem.eql(u8, rel, prefix)) return true;
+            if (rel.len > prefix.len and std.mem.startsWith(u8, rel, prefix) and rel[prefix.len] == '/') return true;
+        }
+        return false;
+    }
+
+    fn collectAssets(b: *std.Build, dir: std.Io.Dir, base: []const u8, sub: []const u8, exclude: []const []const u8, out: anytype) void {
+        const gpa = b.allocator;
+        const io = b.graph.io;
+        b.dependOnDirectoryContents(b.path(b.pathJoin(&.{ base, sub })));
+        var it = dir.iterate();
+        while (it.next(io) catch |err| std.debug.panic("cannot read assets directory: {t}", .{err})) |entry| {
+            if (entry.name[0] == '.') continue;
+            const rel = if (sub.len == 0)
+                gpa.dupe(u8, entry.name) catch @panic("OOM")
+            else
+                std.fmt.allocPrint(gpa, "{s}/{s}", .{ sub, entry.name }) catch @panic("OOM");
+            if (isExcluded(rel, exclude)) continue;
+            if (entry.kind == .directory) {
+                var child = dir.openDir(io, entry.name, .{ .iterate = true }) catch |err|
+                    std.debug.panic("cannot open assets subdirectory '{s}': {t}", .{ rel, err });
+                defer child.close(io);
+                collectAssets(b, child, base, rel, exclude, out);
+            } else if (entry.kind == .file) {
+                if (!@import("src/assets/paths.zig").valid(rel))
+                    std.debug.panic("asset file '{s}' is not a valid portable asset path", .{rel});
+                const full = std.fmt.allocPrint(gpa, "{s}/{s}", .{ base, rel }) catch @panic("OOM");
+                out.append(gpa, .{ .name = rel, .full = full }) catch @panic("OOM");
+            }
+        }
+    }
+};
 
 fn viewCompiler(b: *std.Build, source: std.Build.LazyPath, view: *std.Build.Module) ViewCompiler {
     return .{

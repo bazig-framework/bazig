@@ -397,17 +397,30 @@ test "choose output by HTML context across directives and escapes" {
     try std.testing.expectEqual(1, std.mem.count(u8, out.buffered(), "try view.write("));
 }
 
+test "numeric style attributes emit styleNumber for units, custom properties and functions" {
+    const source =
+        \\<div style="left: {{ x }}%; top: {{ y }}px; opacity: {{ o }}"></div>
+        \\<span style="--pct: {{ p }}%; transform: translate({{ tx }}%, {{ ty }}%)"></span>
+    ;
+    var buffer: [4096]u8 = undefined;
+    var out = Writer.fixed(&buffer);
+    var diag: Diagnostic = .{};
+    try compile(&out, "p", source, &diag);
+    try std.testing.expectEqual(6, std.mem.count(u8, out.buffered(), "try view.styleNumber("));
+}
+
 test "reject dynamic HTML structure, unsafe values, URL fragments and mismatched block contexts" {
     for ([_][]const u8{
-        "<{{ tag }}>",                                   "<a {{ name }}='v'>",                            "<a title={{ value }}>",                "<!-- {{ note }} -->",
-        "<script>{{ code }}</script>",                   "<STYLE>a { color: {{ color }} }</STYLE>",       "<b oNClick='{{ code }}'>",             "<b style='{{ css }}'>",
-        "<iframe srcdoc='{{ x }}'>",                     "<img srcset='/{{ x }}'>",                       "<a href='//{{ path }}'>",              "<img src='{{ base }}.png'>",
-        "<a href='{{ a }}{{ b }}'>",                     "<a title='@include(name, item)'>",              "<a @if (flag) {title='hi'}>",          "@if (x) {<a title='} {{ x }}'>",
-        "@if (x) {} else {<script>}{{ code }}",          "@for (rows) |row| {<a href='}",                 "<a title='",                           "<svg>{{ x }}</svg>",
-        "<script src='/{{ x }}'></script>",              "<math>{{ x }}</math>",                          "<xmp>{{ x }}</xmp>",                   "<title></ti{{ x }}></title>",
-        "<iframe src='{{ x }}'></iframe>",               "<script/>{{ x }}</script>",                     "<b title='{{ x }}'onclick='{{ x }}'>", "<!---->{{ x }}<",
-        "<meta http-equiv='refresh' content='{{ x }}'>", "<meta content='{{ x }}' http-equiv='refresh'>", "<button onclick?='{{ x }}'>",          "<option selected?='yes{{ x }}'>",
-        "<option selected?='{{ x }}yes'>",
+        "<{{ tag }}>",                                   "<a {{ name }}='v'>",                                               "<a title={{ value }}>",                  "<!-- {{ note }} -->",
+        "<script>{{ code }}</script>",                   "<STYLE>a { color: {{ color }} }</STYLE>",                          "<b oNClick='{{ code }}'>",               "<b style='{{ css }}'>",
+        "<iframe srcdoc='{{ x }}'>",                     "<img srcset='/{{ x }}'>",                                          "<a href='//{{ path }}'>",                "<img src='{{ base }}.png'>",
+        "<a href='{{ a }}{{ b }}'>",                     "<a title='@include(name, item)'>",                                 "<a @if (flag) {title='hi'}>",            "@if (x) {<a title='} {{ x }}'>",
+        "@if (x) {} else {<script>}{{ code }}",          "@for (rows) |row| {<a href='}",                                    "<a title='",                             "<svg>{{ x }}</svg>",
+        "<script src='/{{ x }}'></script>",              "<math>{{ x }}</math>",                                             "<xmp>{{ x }}</xmp>",                     "<title></ti{{ x }}></title>",
+        "<iframe src='{{ x }}'></iframe>",               "<script/>{{ x }}</script>",                                        "<b title='{{ x }}'onclick='{{ x }}'>",   "<!---->{{ x }}<",
+        "<meta http-equiv='refresh' content='{{ x }}'>", "<meta content='{{ x }}' http-equiv='refresh'>",                    "<button onclick?='{{ x }}'>",            "<option selected?='yes{{ x }}'>",
+        "<option selected?='{{ x }}yes'>",               "<div style='{{ prop }}: 10px'>",                                   "<div style='background: url({{ x }})'>", "<div style='left: {{ x }}bad'>",
+        "<div style='left: {{ x }}%; {{ y }}'>",         "<div style='left: {{ x }}px; background: url(https://a.test/x)'>",
     }) |source| {
         var buffer: [2048]u8 = undefined;
         var out = Writer.fixed(&buffer);

@@ -5,6 +5,8 @@ const values = @import("values.zig");
 pub const TrustedHtml = values.TrustedHtml;
 pub const Head = values.Head;
 pub const Alternate = values.Alternate;
+pub const Image = values.Image;
+pub const ImageVariant = values.ImageVariant;
 pub const trusted = values.trusted;
 pub const sanitize = values.sanitize;
 pub const json = values.json;
@@ -14,6 +16,7 @@ pub const assetUrl = values.assetUrl;
 pub const urlSegment = values.urlSegment;
 pub const rootSegment = values.rootSegment;
 pub const srcset = values.srcset;
+pub const styleNumber = values.styleNumber;
 pub const render = @import("http.zig").render;
 pub const renderCompressed = @import("http.zig").renderCompressed;
 pub const respond = @import("http.zig").respond;
@@ -80,7 +83,7 @@ pub fn component(comptime Page: type, props: anytype) Component(Page, @TypeOf(pr
 
 pub fn write(out: *std.Io.Writer, value: anytype, comptime loc: []const u8) !void {
     const T = @TypeOf(value);
-    if (T == Head) return value.render(out);
+    if (T == Head or T == Image) return value.render(out);
     if (@typeInfo(T) == .@"struct" and @hasDecl(T, "template") and @hasField(T, "props") and
         T == Component(T.template, @FieldType(T, "props")))
     {

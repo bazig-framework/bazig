@@ -152,3 +152,50 @@ test "Head renders escaped metadata, Open Graph tags and validated canonical/alt
     try t.expectError(error.InvalidUrl, view.write(&out, view.Head{ .title = "Bad", .image = "javascript:alert(1)" }, "test"));
     try t.expectEqual(0, out.buffered().len);
 }
+
+test "styleNumber formats finite numbers and rejects non-finite floats" {
+    var buf: [64]u8 = undefined;
+    var out = Writer.fixed(&buf);
+    try view.styleNumber(&out, @as(i32, -12), "test");
+    try out.writeByte(',');
+    try view.styleNumber(&out, @as(f64, 37.5), "test");
+    try t.expectEqualStrings("-12,37.5", out.buffered());
+
+    for ([_]f64{ std.math.nan(f64), std.math.inf(f64), -std.math.inf(f64) }) |bad| {
+        out = .fixed(&buf);
+        try t.expectError(error.InvalidStyle, view.styleNumber(&out, bad, "test"));
+        try t.expectEqual(0, out.buffered().len);
+    }
+}
+
+test "Image renders escaped responsive img tags and validates URLs before writing" {
+    var buf: [512]u8 = undefined;
+    var out = Writer.fixed(&buf);
+    try view.write(&out, view.Image{
+        .src = "/img/hero.webp",
+        .alt = "A \"hero\" <cat>",
+        .variants = &.{
+            .{ .url = "/img/hero-400.webp", .width = 400 },
+            .{ .url = "https://cdn.example/hero-800.webp", .width = 800 },
+        },
+        .sizes = "100vw",
+        .width = 800,
+        .height = 600,
+        .loading = .eager,
+        .decoding = .none,
+    }, "test");
+    try t.expectEqualStrings(
+        "<img src=\"/img/hero.webp\" alt=\"A &quot;hero&quot; &lt;cat&gt;\" srcset=\"/img/hero-400.webp 400w, https://cdn.example/hero-800.webp 800w\" sizes=\"100vw\" width=\"800\" height=\"600\" loading=\"eager\">",
+        out.buffered(),
+    );
+
+    for ([_]view.Image{
+        .{ .src = "javascript:alert(1)" },
+        .{ .src = "/ok.webp", .variants = &.{.{ .url = "javascript:x", .width = 400 }} },
+        .{ .src = "/ok.webp", .variants = &.{.{ .url = "/a.webp", .width = 0 }} },
+    }) |bad| {
+        out = .fixed(&buf);
+        try t.expectError(error.InvalidUrl, view.write(&out, bad, "test"));
+        try t.expectEqual(0, out.buffered().len);
+    }
+}

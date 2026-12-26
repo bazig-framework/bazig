@@ -87,6 +87,76 @@ test "render a page" {
         (app / "pages/page.bz.html").write_text("<p>@include(parts_note, title)</p>", encoding="utf-8")
         self.run_build(app)
 
+    def test_assets_folder_helper(self):
+        app = self.page.parent
+        (app / "src").mkdir()
+        (app / "resources/css").mkdir(parents=True)
+        (app / "resources/views").mkdir(parents=True)
+        (app / "resources/css/app.css").write_text("body { color: black; }\n" * 20, encoding="utf-8")
+        (app / "resources/robots.txt").write_text("User-agent: *\n", encoding="utf-8")
+        (app / "resources/views/ignored.bz.html").write_text("<p>skip</p>", encoding="utf-8")
+        (app / "build.zig.zon").write_text("""\
+.{
+    .name = .asset_consumer,
+    .version = "0.0.0",
+    .fingerprint = 0xf2302da7f4124e48,
+    .dependencies = .{ .bazig = .{ .path = "../.." } },
+    .paths = .{""},
+}
+""", encoding="utf-8")
+        (app / "build.zig").write_text("""\
+const std = @import("std");
+
+pub fn build(b: *std.Build) void {
+    const dep = b.dependency("bazig", .{});
+    const static = @import("bazig").assets(b, dep).folder("resources", .{
+        .exclude = &.{"views"},
+        .unfingerprinted = &.{"robots.txt"},
+    });
+    const tests = b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("src/app.zig"),
+        .target = b.graph.host,
+        .imports = &.{
+            .{ .name = "bazig_assets", .module = dep.module("bazig_assets") },
+            .{ .name = "static_assets", .module = static },
+        },
+    }) });
+    b.default_step.dependOn(&b.addRunArtifact(tests).step);
+}
+""", encoding="utf-8")
+        (app / "src/app.zig").write_text("""\
+const std = @import("std");
+const assets = @import("bazig_assets");
+const static = @import("static_assets");
+
+test "embed static folder outside src" {
+    var manifest = try assets.Manifest.init(std.testing.allocator, static.inputs);
+    defer manifest.deinit();
+    try std.testing.expectEqualStrings("robots.txt", try manifest.path("robots.txt"));
+    const css = try manifest.path("css/app.css");
+    try std.testing.expect(std.mem.startsWith(u8, css, "css/app."));
+    try std.testing.expect(std.mem.endsWith(u8, css, ".css"));
+    try std.testing.expectError(error.MissingAsset, manifest.path("views/ignored.bz.html"));
+}
+""", encoding="utf-8")
+        self.run_build(app)
+        # Adding a new file outside src/ invalidates the build cache and includes it.
+        (app / "resources/js").mkdir()
+        (app / "resources/js/app.js").write_text("console.log('ok');\n", encoding="utf-8")
+        (app / "src/app.zig").write_text("""\
+const std = @import("std");
+const assets = @import("bazig_assets");
+const static = @import("static_assets");
+
+test "embed updated static folder outside src" {
+    var manifest = try assets.Manifest.init(std.testing.allocator, static.inputs);
+    defer manifest.deinit();
+    _ = try manifest.path("js/app.js");
+    try std.testing.expectEqual(3, static.inputs.len);
+}
+""", encoding="utf-8")
+        self.run_build(app)
+
     def test_incremental_build(self):
         self.page.write_bytes((ROOT / "tests/views/page.bz.html").read_bytes())
         self.assertRegex(self.build(ok=True), r"run exe bazig-viewc .* success")

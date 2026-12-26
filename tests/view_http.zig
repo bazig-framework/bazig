@@ -87,3 +87,34 @@ test "a streaming failure leaves the last chunk unfinished and stops the connect
     try t.expect(std.mem.find(u8, wire, "<p>ok</p>") != null);
     try t.expect(!std.mem.endsWith(u8, wire, "0\r\n\r\n"));
 }
+
+fn allocated(ctx: *bazig.Context) !void {
+    try view.render(ctx, Page, .{ .fail = false });
+}
+
+fn allocatedFail(ctx: *bazig.Context) !void {
+    try view.render(ctx, Page, .{ .fail = true });
+}
+
+fn customError(ctx: *bazig.Context) !void {
+    try ctx.html("<h1>erreur</h1>");
+}
+
+test "view.render buffers in request memory so mid-render errors still reach onError" {
+    var app = try bazig.Application.init(t.allocator, .{});
+    defer app.deinit();
+    try app.onError(customError);
+    try app.get("/ok", allocated);
+    try app.get("/fail", allocatedFail);
+    app.finalize();
+    const client = bazig.testing.Client.init(&app, t.allocator, t.io);
+    var ok = try client.get("/ok");
+    defer ok.deinit();
+    try ok.expectStatus(.ok);
+    try ok.expectBody("<p>ok</p>");
+
+    var fail = try client.get("/fail");
+    defer fail.deinit();
+    try fail.expectStatus(.internal_server_error);
+    try fail.expectBody("<h1>erreur</h1>");
+}

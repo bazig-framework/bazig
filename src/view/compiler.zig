@@ -105,8 +105,9 @@ const Parser = struct {
     }
 
     fn literal(p: *Parser, start: usize, end: usize) Error!void {
-        const text = p.source[start..end];
-        p.html.consume(text) catch return p.fail(end, "unsupported or incomplete HTML context");
+        const raw_text = p.source[start..end];
+        p.html.consume(raw_text) catch return p.fail(end, "unsupported or incomplete HTML context");
+        const text = raw_text[0 .. raw_text.len - p.html.cond_strip];
         // Escapes only quote @ and braces, so they never change HTML token boundaries.
         var cursor: usize = 0;
         var from: usize = 0;
@@ -190,6 +191,16 @@ const Parser = struct {
     fn interpolate(p: *Parser, at: usize) Error!void {
         const value = try p.expression(at, "}}");
         const loc = try p.here(at);
+        if (p.html.mode == .cond_attr) {
+            if (p.pos >= p.source.len or p.source[p.pos] != p.html.quote)
+                return p.fail(at, "conditional boolean attribute must contain only one expression");
+            p.pos += 1;
+            p.html.mode = .cond_attr_after;
+            try p.out.writeAll("if (view.condition(");
+            try p.emit(at, value, loc);
+            try p.out.print(", \"{f}\" ++ trace)) try out.writeAll(\" {s}\");\n", .{ std.zig.fmtString(loc), p.html.attr });
+            return;
+        }
         const output = p.html.output(p.source[p.pos..]) orelse
             return p.fail(at, "unsupported dynamic HTML attribute or partial URL");
         try p.out.print("try view.{s}(out, ", .{@tagName(output)});
@@ -211,12 +222,9 @@ const Parser = struct {
         try p.out.print(", \"\\nincluded from {f}\" ++ trace);\n", .{std.zig.fmtString(loc)});
     }
 
-    fn capture(p: *Parser) Error!?[]const u8 {
-        if (!p.take("|")) return null;
-        const start = p.pos;
-        p.pos = std.mem.findScalarPos(u8, p.source, start, '|') orelse return p.fail(start, "unterminated capture");
-        const name = std.mem.trim(u8, p.source[start..p.pos], &std.ascii.whitespace);
-        p.pos += 1;
+    const Capture = struct { item: []const u8, index: ?[]const u8 = null };
+
+    fn checkCaptureName(p: *Parser, start: usize, name: []const u8) Error!void {
         if (!std.zig.isValidId(name)) return p.fail(start, "invalid capture name");
         for ([_][]const u8{ "_", "true", "false", "null" }) |reserved| {
             if (std.mem.eql(u8, name, reserved)) return p.fail(start, "invalid capture name");
@@ -224,8 +232,26 @@ const Parser = struct {
         for (p.names[0..p.count]) |active| {
             if (std.mem.eql(u8, active, name)) return p.fail(start, "capture shadows an active binding");
         }
+    }
+
+    fn capture(p: *Parser, loop: bool) Error!?Capture {
+        if (!p.take("|")) return null;
+        const start = p.pos;
+        p.pos = std.mem.findScalarPos(u8, p.source, start, '|') orelse return p.fail(start, "unterminated capture");
+        const raw = p.source[start..p.pos];
+        p.pos += 1;
+        var result: Capture = .{ .item = std.mem.trim(u8, raw, &std.ascii.whitespace) };
+        if (std.mem.findScalar(u8, raw, ',')) |comma| {
+            if (!loop) return p.fail(start, "invalid capture name");
+            result.item = std.mem.trim(u8, raw[0..comma], &std.ascii.whitespace);
+            const idx = std.mem.trim(u8, raw[comma + 1 ..], &std.ascii.whitespace);
+            if (std.mem.eql(u8, result.item, idx)) return p.fail(start, "capture shadows an active binding");
+            try p.checkCaptureName(start, idx);
+            result.index = idx;
+        }
+        try p.checkCaptureName(start, result.item);
         p.skipSpace();
-        return name;
+        return result;
     }
 
     fn block(p: *Parser, at: usize, depth: usize, loop: bool) Error!void {
@@ -234,31 +260,64 @@ const Parser = struct {
         if (!p.take("(")) return p.fail(at, "expected '(' after block directive");
         const value = try p.expression(at, ")");
         p.skipSpace();
-        const binding = try p.capture();
+        const binding = try p.capture(loop);
         if (loop and binding == null) return p.fail(at, "expected a loop capture");
         if (!p.take("{")) return p.fail(at, "expected '{' after block header");
         const loc = try p.here(at);
-        try p.out.writeAll(if (loop) "for (view.iterable(" else if (binding != null) "if (view.optional(" else "if (view.condition(");
-        try p.emit(at, value, loc);
-        try p.out.print(", \"{f}\" ++ trace)) ", .{std.zig.fmtString(loc)});
-        if (binding) |name| {
-            try p.out.print("|local_{s}| {{\n_ = @TypeOf(local_{s});\n", .{ name, name });
-            p.names[p.count] = name;
-            p.count += 1;
-        } else try p.out.writeAll("{\n");
-        try p.body(depth + 1, at);
-        if (binding != null) p.count -= 1;
-        if (!loop) {
+        if (loop) {
+            const cap = binding.?;
+            const added: usize = if (cap.index != null) 2 else 1;
+            if (p.count + added > p.names.len) return p.fail(at, "template nesting exceeds 32 blocks");
+            try p.out.print("{{\nvar empty_{d} = true;\nfor (view.iterable(", .{depth});
+            try p.emit(at, value, loc);
+            if (cap.index) |idx| {
+                try p.out.print(", \"{f}\" ++ trace), 0..) |local_{s}, local_{s}| {{\nempty_{d} = false;\n_ = @TypeOf(local_{s});\n_ = @TypeOf(local_{s});\n", .{ std.zig.fmtString(loc), cap.item, idx, depth, cap.item, idx });
+                p.names[p.count] = cap.item;
+                p.names[p.count + 1] = idx;
+            } else {
+                try p.out.print(", \"{f}\" ++ trace)) |local_{s}| {{\nempty_{d} = false;\n_ = @TypeOf(local_{s});\n", .{ std.zig.fmtString(loc), cap.item, depth, cap.item });
+                p.names[p.count] = cap.item;
+            }
+            p.count += added;
+            try p.body(depth + 1, at);
+            p.count -= added;
+            try p.out.writeAll("}\n");
             const end = p.pos;
             p.skipSpace();
             if (p.directive("else")) {
                 p.skipSpace();
                 if (p.take("{")) {
-                    try p.out.writeAll("} else {\n");
+                    try p.out.print("if (empty_{d}) {{\n", .{depth});
                     try p.body(depth + 1, end);
+                    try p.out.writeAll("}\n");
                 } else p.pos = end;
             } else p.pos = end;
+            try p.out.writeAll("}\n");
+            return;
         }
+        try p.out.writeAll(if (binding != null) "if (view.optional(" else "if (view.condition(");
+        try p.emit(at, value, loc);
+        try p.out.print(", \"{f}\" ++ trace)) ", .{std.zig.fmtString(loc)});
+        if (binding) |cap| {
+            if (p.count + 1 > p.names.len) return p.fail(at, "template nesting exceeds 32 blocks");
+            try p.out.print("|local_{s}| {{\n_ = @TypeOf(local_{s});\n", .{ cap.item, cap.item });
+            p.names[p.count] = cap.item;
+            p.count += 1;
+        } else try p.out.writeAll("{\n");
+        try p.body(depth + 1, at);
+        if (binding != null) p.count -= 1;
+        const end = p.pos;
+        p.skipSpace();
+        if (p.directive("else")) {
+            p.skipSpace();
+            if (p.directive("if")) {
+                try p.out.writeAll("} else ");
+                return p.block(end, depth + 1, false);
+            } else if (p.take("{")) {
+                try p.out.writeAll("} else {\n");
+                try p.body(depth + 1, end);
+            } else p.pos = end;
+        } else p.pos = end;
         try p.out.writeAll("}\n");
     }
 };
@@ -340,13 +399,15 @@ test "choose output by HTML context across directives and escapes" {
 
 test "reject dynamic HTML structure, unsafe values, URL fragments and mismatched block contexts" {
     for ([_][]const u8{
-        "<{{ tag }}>",                          "<a {{ name }}='v'>",                      "<a title={{ value }}>",                "<!-- {{ note }} -->",
-        "<script>{{ code }}</script>",          "<STYLE>a { color: {{ color }} }</STYLE>", "<b oNClick='{{ code }}'>",             "<b style='{{ css }}'>",
-        "<iframe srcdoc='{{ x }}'>",            "<img srcset='{{ x }}'>",                  "<a href='/{{ path }}'>",               "<img src='{{ base }}.png'>",
-        "<a href='{{ a }}{{ b }}'>",            "<a title='@include(name, item)'>",        "<a @if (flag) {title='hi'}>",          "@if (x) {<a title='} {{ x }}'>",
-        "@if (x) {} else {<script>}{{ code }}", "@for (rows) |row| {<a href='}",           "<a title='",                           "<svg>{{ x }}</svg>",
-        "<script src='/{{ x }}'></script>",     "<math>{{ x }}</math>",                    "<xmp>{{ x }}</xmp>",                   "<title></ti{{ x }}></title>",
-        "<iframe src='{{ x }}'></iframe>",      "<script/>{{ x }}</script>",               "<b title='{{ x }}'onclick='{{ x }}'>", "<!---->{{ x }}<",
+        "<{{ tag }}>",                                   "<a {{ name }}='v'>",                            "<a title={{ value }}>",                "<!-- {{ note }} -->",
+        "<script>{{ code }}</script>",                   "<STYLE>a { color: {{ color }} }</STYLE>",       "<b oNClick='{{ code }}'>",             "<b style='{{ css }}'>",
+        "<iframe srcdoc='{{ x }}'>",                     "<img srcset='/{{ x }}'>",                       "<a href='//{{ path }}'>",              "<img src='{{ base }}.png'>",
+        "<a href='{{ a }}{{ b }}'>",                     "<a title='@include(name, item)'>",              "<a @if (flag) {title='hi'}>",          "@if (x) {<a title='} {{ x }}'>",
+        "@if (x) {} else {<script>}{{ code }}",          "@for (rows) |row| {<a href='}",                 "<a title='",                           "<svg>{{ x }}</svg>",
+        "<script src='/{{ x }}'></script>",              "<math>{{ x }}</math>",                          "<xmp>{{ x }}</xmp>",                   "<title></ti{{ x }}></title>",
+        "<iframe src='{{ x }}'></iframe>",               "<script/>{{ x }}</script>",                     "<b title='{{ x }}'onclick='{{ x }}'>", "<!---->{{ x }}<",
+        "<meta http-equiv='refresh' content='{{ x }}'>", "<meta content='{{ x }}' http-equiv='refresh'>", "<button onclick?='{{ x }}'>",          "<option selected?='yes{{ x }}'>",
+        "<option selected?='{{ x }}yes'>",
     }) |source| {
         var buffer: [2048]u8 = undefined;
         var out = Writer.fixed(&buffer);

@@ -87,10 +87,37 @@ pub fn parseOptions(flags: []const []const u8) !Options {
 }
 
 fn file(dir: Dir, io: std.Io, name: []const u8, bytes: []const u8) !void {
-    dir.writeFile(io, .{ .sub_path = name, .data = bytes, .flags = .{ .exclusive = true } }) catch |err| {
-        if (err == error.PathAlreadyExists and (std.mem.eql(u8, name, "README.md") or std.mem.eql(u8, name, ".gitignore"))) return;
-        return err;
-    };
+    try dir.writeFile(io, .{ .sub_path = name, .data = bytes, .flags = .{ .exclusive = true } });
+}
+
+/// Move the generated project into `to`. Every conflict is found before the first move, so a
+/// refused folder stays as it was.
+fn moveInto(arena: std.mem.Allocator, io: std.Io, from: Dir, to: Dir) !void {
+    const Entry = struct { path: []const u8, kind: std.Io.File.Kind };
+    var entries: std.ArrayList(Entry) = .empty;
+    var walker = try from.walk(arena);
+    defer walker.deinit();
+    while (try walker.next(io)) |item| {
+        const entry: Entry = .{ .path = try arena.dupe(u8, item.path), .kind = item.kind };
+        const stat = to.statFile(io, entry.path, .{}) catch |err| switch (err) {
+            error.FileNotFound => {
+                try entries.append(arena, entry);
+                continue;
+            },
+            else => return err,
+        };
+        if (entry.kind == .directory and stat.kind == .directory) continue;
+        if (std.mem.eql(u8, entry.path, "README.md")) continue;
+        if (std.mem.eql(u8, entry.path, ".gitignore")) {
+            std.debug.print("bazig: kept your .gitignore; make sure it lists .env, .zig-cache/, zig-out/ and zig-pkg/\n", .{});
+            continue;
+        }
+        std.debug.print("bazig: {s} already exists; nothing was created\n", .{entry.path});
+        return error.PathAlreadyExists;
+    }
+    for (entries.items) |entry| {
+        if (entry.kind == .directory) try to.createDirPath(io, entry.path) else try from.rename(entry.path, to, entry.path, io);
+    }
 }
 
 fn replaceSource(arena: std.mem.Allocator, source: []const u8, needle: []const u8, replacement: []const u8) ![]u8 {
@@ -313,8 +340,13 @@ pub fn generate(init: std.process.Init, target: []const u8, options: Options) !v
             else => return err,
         };
     }
-    const dir = if (in_place) Dir.cwd() else try Dir.cwd().openDir(io, target, .{});
-    defer if (!in_place) dir.close(io);
+    const project = if (in_place) Dir.cwd() else try Dir.cwd().openDir(io, target, .{});
+    defer if (!in_place) project.close(io);
+    const staging = try std.fmt.allocPrint(arena, ".bazig-new-{x}", .{salt});
+    try project.createDir(io, staging, .default_dir);
+    defer project.deleteTree(io, staging) catch |err| std.log.warn("could not remove {s}: {t}", .{ staging, err });
+    const dir = try project.openDir(io, staging, .{ .iterate = true });
+    defer dir.close(io);
     try file(dir, io, "build.zig.zon", manifest);
     try dir.createDirPath(io, "src");
     const env = try envFor(arena, options);
@@ -528,6 +560,7 @@ pub fn generate(init: std.process.Init, target: []const u8, options: Options) !v
     const binary_decl = try std.fmt.allocPrint(arena, ".name = \"{s}\"", .{name});
     const patched = try std.mem.replaceOwned(u8, arena, build_src, ".name = \"bazig-app\"", binary_decl);
     try dir.writeFile(io, .{ .sub_path = "build.zig", .data = patched });
+    try moveInto(arena, io, dir, project);
 }
 
 const web_readme =

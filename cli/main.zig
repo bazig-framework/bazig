@@ -80,14 +80,17 @@ fn warnVersionMismatch(init: std.process.Init) void {
     const bazig_at = std.mem.find(u8, zon, ".bazig") orelse return;
     const after = zon[bazig_at..];
     var project_version: ?[]const u8 = null;
-    if (std.mem.find(u8, after, ".path")) |p_idx| {
-        if (quotedAfter(after[p_idx..])) |rel| {
+    // `.paths` follows the dependencies, so whichever key comes first belongs to Bazig.
+    const path_at = std.mem.find(u8, after, ".path") orelse after.len;
+    const url_at = std.mem.find(u8, after, ".url") orelse after.len;
+    if (path_at < url_at) {
+        if (quotedAfter(after[path_at..])) |rel| {
             const fw_zon_path = std.fs.path.join(arena, &.{ rel, "build.zig.zon" }) catch return;
             const fw_zon = std.Io.Dir.cwd().readFileAlloc(io, fw_zon_path, arena, .limited(64 * 1024)) catch return;
             if (std.mem.find(u8, fw_zon, ".version")) |v_idx| project_version = quotedAfter(fw_zon[v_idx..]);
         }
-    } else if (std.mem.find(u8, after, ".url")) |u_idx| {
-        if (quotedAfter(after[u_idx..])) |url| {
+    } else {
+        if (quotedAfter(after[url_at..])) |url| {
             if (std.mem.find(u8, url, "/v")) |v_at| {
                 const start = v_at + 2;
                 var end = start;

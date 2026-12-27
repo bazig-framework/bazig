@@ -19,7 +19,17 @@ The last argument limits the total bytes read. Every file is written atomically.
 
 `manifest.json` is a sorted object from logical name to installed path. The same inputs always produce the same bytes. At startup, read it with `assets.read` and load it with `assets.Manifest.parse`. Parsing limits the file to 16 MiB, 4096 entries and 1024-byte paths. It rejects duplicates, path collisions, invalid names and malformed hashes.
 
-For embedded deployments, call `assets.Manifest.init` with `@embedFile` contents. Set `.fingerprint = false` on an input to keep its name and revalidate it on every use.
+For embedded deployments, call `assets.Manifest.init` with `@embedFile` contents, or embed a whole directory outside `src/` from `build.zig`:
+
+```zig
+const static = @import("bazig").assets(b, dep).folder("resources", .{
+    .exclude = &.{ "views", "lang" },
+    .unfingerprinted = &.{"robots.txt"},
+});
+app.addImport("static_assets", static);
+```
+
+Then pass `@import("static_assets").inputs` to `assets.Manifest.init` and `assets.Mount{ .source = .{ .embedded = @import("static_assets").inputs } }`. Adding or removing files in that folder invalidates Zig's build cache. Set `.fingerprint = false` on an input (or list its relative path in `.unfingerprinted`) to keep its name and revalidate it on every use.
 
 ## Resolve URLs
 

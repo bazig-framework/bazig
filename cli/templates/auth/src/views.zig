@@ -1,5 +1,6 @@
 const std = @import("std");
-const Context = @import("bazig").Context;
+const bazig = @import("bazig");
+const Context = bazig.Context;
 const auth = @import("bazig_auth");
 const view = @import("bazig_view");
 const Lang = @import("bazig_i18n").Translator(@import("lang").catalog);
@@ -35,6 +36,12 @@ pub fn form(ctx: *Context, path: Str, csrf: Str) !void {
         .forgot => t.text("identity.forgot"),
         .reset => t.text("identity.reset"),
     };
+    const code: Str = if ((page == .verify or page == .reset) and ctx.query.len > 0) blk: {
+        const params = bazig.forms.parse(ctx.allocator(), ctx.query) catch break :blk "";
+        const c = params.get("code") orelse "";
+        if (c.len > 0) ctx.response.no_store = true;
+        break :blk c;
+    } else "";
     try render(ctx, @import("auth_form"), .{
         .t = t,
         .title = title,
@@ -45,6 +52,7 @@ pub fn form(ctx: *Context, path: Str, csrf: Str) !void {
         },
         .path = path,
         .csrf = csrf,
+        .code = code,
         .register_enabled = @import("database").registration_open,
         .login = page == .login,
         .register = page == .register,

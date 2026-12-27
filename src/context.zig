@@ -347,7 +347,14 @@ pub fn deferAfter(
         ctx.response.deferred = true;
         return;
     };
-    try ctx.io.sleep(.fromMilliseconds(delay_ms), .awake);
+    const start = std.Io.Timestamp.now(ctx.io, .awake);
+    const floor = std.Io.Duration.fromMilliseconds(delay_ms);
+    // Windows sleeps can wake before the .awake deadline; loop so the floor always holds.
+    while (true) {
+        const left = floor.nanoseconds - start.untilNow(ctx.io, .awake).nanoseconds;
+        if (left <= 0) break;
+        try ctx.io.sleep(.fromNanoseconds(left), .awake);
+    }
     return callback(ctx, state);
 }
 

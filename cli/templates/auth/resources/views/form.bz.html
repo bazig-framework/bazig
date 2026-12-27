@@ -9,7 +9,7 @@
   }
   @if (verify or reset) {
     @if (verify) {<p>{{ t.text("identity.instructions") }}</p>} else {<p>{{ t.text("identity.recovery") }}</p>}
-    <label>{{ t.text("identity.code") }}<input name="code" autocomplete="one-time-code" minlength="64" maxlength="64" required></label>
+    <label>{{ t.text("identity.code") }}<input name="code" value="{{ code }}" autocomplete="one-time-code" minlength="64" maxlength="64" required></label>
   }
   @if (login) {
     <label>{{ t.text("identity.password") }}<input name="password" type="password" autocomplete="current-password" required></label>

@@ -13,8 +13,6 @@ pub fn main(init: std.process.Init) !void {
     defer env.deinit();
     var config = try bazig.Config.fromEnv(&env);
     config.access_log = bazig.RequestLog.stderr;
-    config.reuse_address = @import("builtin").os.tag == .linux and
-        std.mem.eql(u8, env.get("BAZIG_DEV_RELOAD") orelse "", "1");
     const path = env.get("DB_DATABASE") orelse "storage/fullstack.sqlite";
     const production = std.mem.eql(u8, env.get("APP_ENV") orelse "production", "production");
 

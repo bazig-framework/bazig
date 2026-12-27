@@ -1570,6 +1570,7 @@ pub const Local = @import("local.zig");
 pub const Fake = @import("fake.zig");
 pub const Faulty = @import("faulty.zig");
 pub const S3 = @import("s3.zig");
+pub const images = @import("images.zig");
 pub const Metadata = struct { size: u64 };
 pub const Options = struct
     pub fn validate(opt: Options) !void
@@ -1625,6 +1626,30 @@ pub const Object = struct { key: Bytes, size: u64 };
 pub const Page = struct
     pub fn deinit(page: *Page) void
 pub fn list(self: S3, gpa: Allocator, prefix: Bytes, continuation: ?Bytes, limit: u16) !Page
+# src/storage/images.zig
+pub const Format = enum
+    pub fn extension(f: Format) []const u8
+    pub fn contentType(f: Format) []const u8
+pub const OutputFormat = enum
+    pub fn extension(f: OutputFormat) []const u8
+    pub fn contentType(f: OutputFormat) []const u8
+pub const Dimensions = struct
+pub const Tool = enum
+pub const ResizeRequest = struct
+pub const Runner = struct
+pub const Options = struct
+pub const Variant = struct
+pub const Result = struct
+    pub fn deinit(self: *Result, gpa: Allocator) void
+pub const ProcessPayload = struct
+pub fn sniff(head: []const u8) ?Format
+pub fn dimensions(bytes: []const u8) ?Dimensions
+pub fn process(
+pub fn Job(
+        pub const id = "photo.process";
+        pub const version = 1;
+        pub const Payload = ProcessPayload;
+        pub fn handle(ctx: QueueContext, payload: Payload) anyerror!void
 # src/typescript/root.zig
 pub const Kind = union(enum)
 pub const Field = struct { name: []const u8, kind: Kind, default: bool = false };
@@ -1644,6 +1669,8 @@ pub fn kindOf(comptime T: type) Kind
 pub const TrustedHtml = values.TrustedHtml;
 pub const Head = values.Head;
 pub const Alternate = values.Alternate;
+pub const Image = values.Image;
+pub const ImageVariant = values.ImageVariant;
 pub const trusted = values.trusted;
 pub const sanitize = values.sanitize;
 pub const json = values.json;
@@ -1653,6 +1680,7 @@ pub const assetUrl = values.assetUrl;
 pub const urlSegment = values.urlSegment;
 pub const rootSegment = values.rootSegment;
 pub const srcset = values.srcset;
+pub const styleNumber = values.styleNumber;
 pub const render = @import("http.zig").render;
 pub const renderCompressed = @import("http.zig").renderCompressed;
 pub const respond = @import("http.zig").respond;

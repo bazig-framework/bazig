@@ -470,3 +470,59 @@ test "ctx.json sends Content-Length for small payloads and spills large payloads
     try present(large, ",\"ok\":true}");
     try t.expect(std.mem.endsWith(u8, large, "0\r\n\r\n"));
 }
+
+test "deferAfter retries early sleep wakeups until the full delay elapses" {
+    const FakeIo = struct {
+        now_ns: i96 = 1_000_000_000,
+        sleeps: usize = 0,
+        fn now(userdata: ?*anyopaque, _: std.Io.Clock) std.Io.Timestamp {
+            const self: *@This() = @ptrCast(@alignCast(userdata.?));
+            return .{ .nanoseconds = self.now_ns };
+        }
+        fn sleep(userdata: ?*anyopaque, timeout: std.Io.Timeout) std.Io.Cancelable!void {
+            const self: *@This() = @ptrCast(@alignCast(userdata.?));
+            self.sleeps += 1;
+            const req = switch (timeout) {
+                .duration => |d| d.raw.nanoseconds,
+                .deadline => |d| d.raw.nanoseconds - self.now_ns,
+                .none => 0,
+            };
+            // First sleep wakes 5 ms early (as Windows sleeps can relative to .awake).
+            self.now_ns += if (self.sleeps == 1) @max(0, req - 5 * std.time.ns_per_ms) else @max(0, req);
+        }
+        fn random(_: ?*anyopaque, buf: []u8) void {
+            @memset(buf, 0x5a);
+        }
+        fn randomSecure(_: ?*anyopaque, buf: []u8) std.Io.RandomSecureError!void {
+            @memset(buf, 0x5a);
+        }
+    };
+    var fake: FakeIo = .{};
+    var vtable = t.io.vtable.*;
+    vtable.now = FakeIo.now;
+    vtable.sleep = FakeIo.sleep;
+    vtable.random = FakeIo.random;
+    vtable.randomSecure = FakeIo.randomSecure;
+    const io: std.Io = .{ .userdata = &fake, .vtable = &vtable };
+
+    const Routes = struct {
+        fn done(ctx: *b.Context, _: void) !void {
+            try ctx.text("later");
+        }
+        fn handler(ctx: *b.Context) !void {
+            try ctx.deferAfter(100, {}, done);
+        }
+    };
+    var app = try b.Application.init(t.allocator, .{});
+    defer app.deinit();
+    try app.get("/defer", Routes.handler);
+    app.finalize();
+
+    const start = std.Io.Timestamp.now(io, .awake);
+    var res = try b.testing.Client.init(&app, t.allocator, io).get("/defer");
+    defer res.deinit();
+    try res.expectStatus(.ok);
+    try res.expectBody("later");
+    try t.expect(start.untilNow(io, .awake).nanoseconds >= 100 * std.time.ns_per_ms);
+    try t.expectEqual(@as(usize, 2), fake.sleeps);
+}

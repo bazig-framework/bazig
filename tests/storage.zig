@@ -696,7 +696,7 @@ test "images.process reads JPEG dimensions behind large metadata segments" {
     try t.expectEqual(800, res.source_height);
 }
 
-test "images.process runs vipsthumbnail and ffmpeg and strips metadata by default" {
+test "images.process runs each external tool and strips metadata by default" {
     var work = t.tmpDir(.{ .iterate = true });
     defer work.cleanup();
     const gen = std.process.run(t.allocator, t.io, .{
@@ -726,9 +726,8 @@ test "images.process runs vipsthumbnail and ffmpeg and strips metadata by defaul
     const d = fake.disk();
     try d.put("raw/cat.jpg", seed);
 
-    for ([_]storage.images.Tool{ .ffmpeg, .vipsthumbnail }) |tool| for ([_]storage.images.OutputFormat{ .jpeg, .png, .webp }) |format| {
-        const prefix = if (tool == .ffmpeg) "out/ff" else "out/vips";
-        var res = storage.images.process(t.allocator, t.io, d, work.dir, "raw/cat.jpg", prefix, &.{ 160, 640 }, .{
+    for ([_]storage.images.Tool{ .ffmpeg, .vipsthumbnail, .magick }) |tool| for ([_]storage.images.OutputFormat{ .jpeg, .png, .webp }) |format| {
+        var res = storage.images.process(t.allocator, t.io, d, work.dir, "raw/cat.jpg", @tagName(tool), &.{ 160, 640 }, .{
             .tool = tool,
             .format = format,
         }) catch |err| switch (err) {
@@ -771,4 +770,37 @@ test "images.process keeps at least one row when ffmpeg shrinks a very wide imag
     defer res.deinit(t.allocator);
     try t.expectEqual(160, res.variants[0].width);
     try t.expectEqual(1, res.variants[0].height);
+}
+
+test "images.process keeps only the first frame of an animated image with magick" {
+    var work = t.tmpDir(.{ .iterate = true });
+    defer work.cleanup();
+    const gen = std.process.run(t.allocator, t.io, .{
+        .argv = &.{ "ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", "testsrc=s=320x200:r=5", "-frames:v", "3", "moving.gif" },
+        .cwd = .{ .dir = work.dir },
+    }) catch return error.SkipZigTest;
+    defer t.allocator.free(gen.stdout);
+    defer t.allocator.free(gen.stderr);
+    if (!gen.term.success()) return error.SkipZigTest;
+    const gif = try work.dir.readFileAlloc(t.io, "moving.gif", t.allocator, .limited(1024 * 1024));
+    defer t.allocator.free(gif);
+    try work.dir.deleteFile(t.io, "moving.gif");
+
+    var fake = storage.Fake.init(t.allocator, 2 * 1024 * 1024);
+    defer fake.deinit();
+    try fake.disk().put("raw/moving.gif", gif);
+    for ([_]storage.images.OutputFormat{ .jpeg, .png, .webp }) |format| {
+        var res = storage.images.process(t.allocator, t.io, fake.disk(), work.dir, "raw/moving.gif", "out", &.{160}, .{
+            .tool = .magick,
+            .format = format,
+        }) catch |err| switch (err) {
+            error.FileNotFound => return error.SkipZigTest,
+            else => return err,
+        };
+        defer res.deinit(t.allocator);
+        try t.expectEqual(160, res.variants[0].width);
+        try t.expectEqual(100, res.variants[0].height);
+    }
+    var it = work.dir.iterate();
+    try t.expect(try it.next(t.io) == null);
 }

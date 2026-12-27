@@ -63,7 +63,7 @@ fn hasForbiddenCss(s: []const u8) bool {
         if (c == '*' and i + 1 < s.len and s[i + 1] == '/') return true;
     }
     return containsIgnoreCase(s, "url(") or containsIgnoreCase(s, "expression(") or
-        containsIgnoreCase(s, "behavior") or containsIgnoreCase(s, "-moz-binding");
+        containsIgnoreCase(s, "-moz-binding");
 }
 
 fn validCssPropName(input: []const u8) bool {

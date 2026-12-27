@@ -401,12 +401,13 @@ test "numeric style attributes emit styleNumber for units, custom properties and
     const source =
         \\<div style="left: {{ x }}%; top: {{ y }}px; opacity: {{ o }}"></div>
         \\<span style="--pct: {{ p }}%; transform: translate({{ tx }}%, {{ ty }}%)"></span>
+        \\<ul style="scroll-behavior: smooth; height: {{ h }}px; overscroll-behavior: contain"></ul>
     ;
     var buffer: [4096]u8 = undefined;
     var out = Writer.fixed(&buffer);
     var diag: Diagnostic = .{};
     try compile(&out, "p", source, &diag);
-    try std.testing.expectEqual(6, std.mem.count(u8, out.buffered(), "try view.styleNumber("));
+    try std.testing.expectEqual(7, std.mem.count(u8, out.buffered(), "try view.styleNumber("));
 }
 
 test "reject dynamic HTML structure, unsafe values, URL fragments and mismatched block contexts" {

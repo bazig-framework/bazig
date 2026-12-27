@@ -262,8 +262,8 @@ const StyleError = error{ InvalidStyle, WriteFailed };
 /// Format a finite integer or floating-point number for a validated `style` attribute.
 pub fn styleNumber(out: *Writer, value: anytype, comptime loc: Bytes) StyleError!void {
     switch (@typeInfo(@TypeOf(value))) {
-        .int, .comptime_int => return out.print("{d}", .{value}),
-        .float, .comptime_float => {
+        .int, .comptime_int, .comptime_float => return out.print("{d}", .{value}),
+        .float => {
             if (!std.math.isFinite(value)) return error.InvalidStyle;
             return out.print("{d}", .{value});
         },

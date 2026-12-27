@@ -159,7 +159,9 @@ test "styleNumber formats finite numbers and rejects non-finite floats" {
     try view.styleNumber(&out, @as(i32, -12), "test");
     try out.writeByte(',');
     try view.styleNumber(&out, @as(f64, 37.5), "test");
-    try t.expectEqualStrings("-12,37.5", out.buffered());
+    try out.writeByte(',');
+    try view.styleNumber(&out, 0.5, "test");
+    try t.expectEqualStrings("-12,37.5,0.5", out.buffered());
 
     for ([_]f64{ std.math.nan(f64), std.math.inf(f64), -std.math.inf(f64) }) |bad| {
         out = .fixed(&buf);

@@ -659,6 +659,43 @@ test "images.process cleans up partial variants and temp files on failure" {
     try t.expect(try it.next(t.io) == null);
 }
 
+test "images.process keeps variants from an earlier run when reprocessing fails" {
+    var work = t.tmpDir(.{});
+    defer work.cleanup();
+    var fake = storage.Fake.init(t.allocator, 4096);
+    defer fake.deinit();
+    const d = fake.disk();
+    try d.put("uploads/pet.png", &fakePngHeader(1200, 800));
+    try d.put("photos/9/w400.webp", "published earlier");
+
+    var mock: MockResize = .{ .fail_on_call = 3 };
+    try t.expectError(error.ImageProcessorFailed, storage.images.process(t.allocator, t.io, d, work.dir, "uploads/pet.png", "photos/9", &.{ 400, 800, 1000 }, .{
+        .runner = mock.runner(),
+    }));
+    try fake.expectExists("photos/9/w400.webp");
+    try fake.expectMissing("photos/9/w800.webp");
+}
+
+test "images.process reads JPEG dimensions behind large metadata segments" {
+    var work = t.tmpDir(.{});
+    defer work.cleanup();
+    const segment = "\xff\xe1\xff\xff" ++ @as([65533]u8, @splat(0));
+    const metadata: [9][segment.len]u8 = @splat(segment.*);
+    const jpeg = "\xff\xd8" ++ std.mem.asBytes(&metadata) ++ "\xff\xc0\x00\x0b\x08\x03\x20\x04\xb0\x03\x01\x11\x00";
+    var fake = storage.Fake.init(t.allocator, 1024 * 1024);
+    defer fake.deinit();
+    const d = fake.disk();
+    try d.put("uploads/depth.jpg", jpeg);
+
+    var mock: MockResize = .{};
+    var res = try storage.images.process(t.allocator, t.io, d, work.dir, "uploads/depth.jpg", "photos/3", &.{400}, .{
+        .runner = mock.runner(),
+    });
+    defer res.deinit(t.allocator);
+    try t.expectEqual(1200, res.source_width);
+    try t.expectEqual(800, res.source_height);
+}
+
 test "images.process runs vipsthumbnail and ffmpeg and strips metadata by default" {
     var work = t.tmpDir(.{ .iterate = true });
     defer work.cleanup();
@@ -673,8 +710,10 @@ test "images.process runs vipsthumbnail and ffmpeg and strips metadata by defaul
     const raw_seed = try work.dir.readFileAlloc(t.io, "seed.jpg", t.allocator, .limited(1024 * 1024));
     defer t.allocator.free(raw_seed);
     try work.dir.deleteFile(t.io, "seed.jpg");
-    // Inject a standard JPEG COM metadata segment right after SOI to verify stripping.
-    const com = "\xff\xfe\x00\x10HOME_GPS_45_73";
+    // Inject a JPEG COM segment and an EXIF Make tag right after SOI to verify stripping.
+    const com = "\xff\xfe\x00\x10HOME_GPS_45_73" ++
+        "\xff\xe1\x00\x31Exif\x00\x00MM\x00\x2a\x00\x00\x00\x08" ++
+        "\x00\x01\x01\x0f\x00\x02\x00\x00\x00\x0f\x00\x00\x00\x1a\x00\x00\x00\x00HOME_GPS_45_73\x00";
     const seed = try t.allocator.alloc(u8, raw_seed.len + com.len);
     defer t.allocator.free(seed);
     @memcpy(seed[0..2], raw_seed[0..2]);
@@ -687,11 +726,11 @@ test "images.process runs vipsthumbnail and ffmpeg and strips metadata by defaul
     const d = fake.disk();
     try d.put("raw/cat.jpg", seed);
 
-    for ([_]storage.images.Tool{ .ffmpeg, .vipsthumbnail }) |tool| {
+    for ([_]storage.images.Tool{ .ffmpeg, .vipsthumbnail }) |tool| for ([_]storage.images.OutputFormat{ .jpeg, .png, .webp }) |format| {
         const prefix = if (tool == .ffmpeg) "out/ff" else "out/vips";
         var res = storage.images.process(t.allocator, t.io, d, work.dir, "raw/cat.jpg", prefix, &.{ 160, 640 }, .{
             .tool = tool,
-            .format = .jpeg,
+            .format = format,
         }) catch |err| switch (err) {
             error.FileNotFound => continue,
             else => return err,
@@ -707,7 +746,29 @@ test "images.process runs vipsthumbnail and ffmpeg and strips metadata by defaul
             defer t.allocator.free(out_bytes);
             try t.expect(std.mem.find(u8, out_bytes, "HOME_GPS_45_73") == null);
         }
-    }
+    };
     var it = work.dir.iterate();
     try t.expect(try it.next(t.io) == null);
+}
+
+test "images.process keeps at least one row when ffmpeg shrinks a very wide image" {
+    var work = t.tmpDir(.{});
+    defer work.cleanup();
+    const gen = std.process.run(t.allocator, t.io, .{
+        .argv = &.{ "ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", "color=c=blue:s=4000x6", "-frames:v", "1", "wide.png" },
+        .cwd = .{ .dir = work.dir },
+    }) catch return error.SkipZigTest;
+    defer t.allocator.free(gen.stdout);
+    defer t.allocator.free(gen.stderr);
+    if (!gen.term.success()) return error.SkipZigTest;
+    const wide = try work.dir.readFileAlloc(t.io, "wide.png", t.allocator, .limited(1024 * 1024));
+    defer t.allocator.free(wide);
+
+    var fake = storage.Fake.init(t.allocator, 1024 * 1024);
+    defer fake.deinit();
+    try fake.disk().put("raw/wide.png", wide);
+    var res = try storage.images.process(t.allocator, t.io, fake.disk(), work.dir, "raw/wide.png", "out", &.{160}, .{ .tool = .ffmpeg });
+    defer res.deinit(t.allocator);
+    try t.expectEqual(160, res.variants[0].width);
+    try t.expectEqual(1, res.variants[0].height);
 }

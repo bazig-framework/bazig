@@ -567,6 +567,7 @@ test "storage.images.Job runs photo.process through queue.Registry and invokes o
         }
     };
     const PhotoState = struct {
+        gpa: std.mem.Allocator,
         disk: storage.Disk,
         work_dir: std.Io.Dir,
         options: storage.images.Options,
@@ -591,15 +592,18 @@ test "storage.images.Job runs photo.process through queue.Registry and invokes o
 
     var work = t.tmpDir(.{ .iterate = true });
     defer work.cleanup();
-    var fake = storage.Fake.init(t.allocator, 4096);
+    var fake = storage.Fake.init(t.allocator, 256 * 1024);
     defer fake.deinit();
-    var png = [24]u8{ 0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n', 0, 0, 0, 13, 'I', 'H', 'D', 'R', 0, 0, 0, 0, 0, 0, 0, 0 };
+    // Larger than the worker's default `execution_bytes`, like any real photo.
+    var png: [128 * 1024]u8 = @splat(0);
+    png[0..16].* = .{ 0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n', 0, 0, 0, 13, 'I', 'H', 'D', 'R' };
     std.mem.writeInt(u32, png[16..20], 1000, .big);
     std.mem.writeInt(u32, png[20..24], 500, .big);
     try fake.disk().put("raw/7.png", &png);
 
     var dummy: u8 = 0;
     var state: PhotoState = .{
+        .gpa = t.allocator,
         .disk = fake.disk(),
         .work_dir = work.dir,
         .options = .{ .runner = .{ .ptr = &dummy, .runFn = PhotoRunner.run } },

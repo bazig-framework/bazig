@@ -81,6 +81,8 @@ pub const ResizeRequest = struct {
     work_dir: Io.Dir,
     input_name: []const u8,
     output_name: []const u8,
+    /// Upper bound for the output width. It can exceed the source width when EXIF rotation may
+    /// swap the sides, so never upscale to reach it.
     width: u32,
     format: OutputFormat,
     quality: u8,
@@ -110,7 +112,10 @@ pub const Options = struct {
     timeout_ms: u32 = 30_000,
     /// Optional custom runner (takes precedence over `tool` when set).
     runner: ?Runner = null,
-    /// Optional environment map for the child process (needed on Windows if setting custom vars).
+    /// Complete environment for the child process. When null, `ffmpeg` and `magick` inherit the
+    /// parent's. Outside Windows, `vipsthumbnail` then gets only `VIPS_BLOCK_UNTRUSTED=1`, so pass
+    /// a map if it needs others such as `LD_LIBRARY_PATH`. On Windows it inherits the parent's,
+    /// and only a map given here gains `VIPS_BLOCK_UNTRUSTED=1`.
     environ: ?*const std.process.Environ.Map = null,
 };
 
@@ -125,6 +130,8 @@ pub const Variant = struct {
 /// Caller owns `variants` and each `variant.key`; call `deinit(gpa)`.
 pub const Result = struct {
     source_format: Format,
+    /// Stored pixels before EXIF rotation, so a portrait photo can report landscape sides. Take
+    /// the displayed aspect ratio from a variant.
     source_width: u32,
     source_height: u32,
     variants: []Variant,
@@ -237,8 +244,8 @@ fn jpegDimensions(bytes: []const u8) ?Dimensions {
 
 /// Process `source_key` on `disk` into responsive variants stored under
 /// `<output_prefix>/w<width>.<ext>`. Never upscales past the source width, strips metadata
-/// and applies EXIF orientation by default, and removes temporary files and partial variants
-/// if any step fails.
+/// and applies EXIF orientation by default. If any step fails, removes temporary files and the
+/// variants this call created; keys that already existed keep their old or replaced content.
 pub fn process(
     gpa: Allocator,
     io: Io,
@@ -288,17 +295,16 @@ pub fn process(
         break :blk @intCast(written);
     };
 
-    const probe_len = @min(source_size, 512 * 1024);
-    const probe = try gpa.alloc(u8, probe_len);
-    defer gpa.free(probe);
-    {
+    const src_format, const src_dims = blk: {
+        // JPEG metadata of any size can precede the dimensions, so read the whole bounded source.
+        const source = try gpa.alloc(u8, source_size);
+        defer gpa.free(source);
         var file = try work_dir.openFile(io, raw_name, .{});
         defer file.close(io);
-        if (try file.readPositionalAll(io, probe, 0) != probe_len) return error.InvalidImage;
-    }
-
-    const src_format = sniff(probe) orelse return error.UnsupportedImage;
-    const src_dims = dimensions(probe) orelse return error.InvalidImage;
+        if (try file.readPositionalAll(io, source, 0) != source.len) return error.InvalidImage;
+        const format = sniff(source) orelse return error.UnsupportedImage;
+        break :blk .{ format, dimensions(source) orelse return error.InvalidImage };
+    };
     if (src_dims.width > options.max_dimension or src_dims.height > options.max_dimension)
         return error.ImageTooLarge;
 
@@ -318,9 +324,10 @@ pub fn process(
     }
 
     var variants: std.ArrayList(Variant) = .empty;
+    var created: [16]bool = undefined;
     errdefer {
-        for (variants.items) |v| {
-            disk.delete(v.key) catch {};
+        for (variants.items, 0..) |v, i| {
+            if (created[i]) disk.delete(v.key) catch {};
             gpa.free(v.key);
         }
         variants.deinit(gpa);
@@ -376,8 +383,14 @@ pub fn process(
             continue;
         }
 
+        // When unsure, assume an earlier run published the key and never delete it.
+        const is_new = if (disk.exists(key)) |found| !found else |err| switch (err) {
+            error.Canceled => return err,
+            else => false,
+        };
+        created[variants.items.len] = is_new;
         try disk.put(key, out_bytes);
-        errdefer disk.delete(key) catch {};
+        errdefer if (is_new) disk.delete(key) catch {};
         try variants.append(gpa, .{
             .key = key,
             .width = out_dims.width,
@@ -413,7 +426,7 @@ fn runExternal(gpa: Allocator, io: Io, options: Options, req: ResizeRequest) !vo
 
     var size_buf: [48]u8 = undefined;
     var out_buf: [96]u8 = undefined;
-    var vf_buf: [48]u8 = undefined;
+    var vf_buf: [96]u8 = undefined;
     var qual_buf: [16]u8 = undefined;
 
     var owned_env: ?std.process.Environ.Map = null;
@@ -432,6 +445,13 @@ fn runExternal(gpa: Allocator, io: Io, options: Options, req: ResizeRequest) !vo
             argc += 1;
             if (!req.auto_rotate) {
                 argv_buf[argc] = "--no-rotate";
+                argc += 1;
+            }
+            if (req.strip_metadata) {
+                // Stripping drops the ICC profile, so convert wide-gamut pixels to sRGB first.
+                argv_buf[argc] = "--eprofile";
+                argc += 1;
+                argv_buf[argc] = "srgb";
                 argc += 1;
             }
             argv_buf[argc] = "-o";
@@ -475,7 +495,9 @@ fn runExternal(gpa: Allocator, io: Io, options: Options, req: ResizeRequest) !vo
             argc += 1;
             argv_buf[argc] = "-vf";
             argc += 1;
-            argv_buf[argc] = std.fmt.bufPrint(&vf_buf, "scale='min({d},iw)':-1", .{req.width}) catch unreachable;
+            // FFmpeg carries EXIF as frame side data, which `-map_metadata -1` does not remove.
+            const strip_filter = if (req.strip_metadata) ",sidedata=mode=delete" else "";
+            argv_buf[argc] = std.fmt.bufPrint(&vf_buf, "scale='min({d},iw)':'max(1,round(ow/a))'{s}", .{ req.width, strip_filter }) catch unreachable;
             argc += 1;
             if (req.strip_metadata) {
                 argv_buf[argc] = "-map_metadata";
@@ -509,7 +531,8 @@ fn runExternal(gpa: Allocator, io: Io, options: Options, req: ResizeRequest) !vo
         .magick => {
             argv_buf[argc] = options.binary orelse "magick";
             argc += 1;
-            argv_buf[argc] = req.input_name;
+            // First frame only: an animated source would write one numbered file per frame.
+            argv_buf[argc] = std.fmt.bufPrint(&out_buf, "{s}[0]", .{req.input_name}) catch unreachable;
             argc += 1;
             if (req.auto_rotate) {
                 argv_buf[argc] = "-auto-orient";
@@ -546,8 +569,10 @@ fn runExternal(gpa: Allocator, io: Io, options: Options, req: ResizeRequest) !vo
 }
 
 /// Build a `photo.process` queue job compatible with `bazig_queue.Registry`.
-/// `State` must provide `.disk` (`storage.Disk`), `.work_dir` (`std.Io.Dir`) and `.options`
-/// (`images.Options`). When `on_ready` is non-null, it runs with the generated variants before
+/// `State` must provide `.gpa` (`std.mem.Allocator`), `.disk` (`storage.Disk`), `.work_dir`
+/// (`std.Io.Dir`) and `.options` (`images.Options`). Image bytes use `.gpa`, because the worker's
+/// job allocator holds only `execution_bytes` (64 KiB by default). `.gpa` must be thread-safe if
+/// workers share it. When `on_ready` is non-null, it runs with the generated variants before
 /// `Result` is freed so the application can persist dimensions and notify connected clients.
 pub fn Job(
     comptime QueueContext: type,
@@ -562,7 +587,7 @@ pub fn Job(
         pub fn handle(ctx: QueueContext, payload: Payload) anyerror!void {
             const s = ctx.state(State);
             var result = try process(
-                ctx.allocator,
+                s.gpa,
                 ctx.io,
                 s.disk,
                 s.work_dir,
@@ -571,7 +596,7 @@ pub fn Job(
                 payload.widths,
                 s.options,
             );
-            defer result.deinit(ctx.allocator);
+            defer result.deinit(s.gpa);
             if (on_ready) |cb| try cb(ctx, payload, &result);
         }
     };

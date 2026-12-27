@@ -1,4 +1,5 @@
 from pathlib import Path
+import os
 import subprocess
 import tempfile
 import unittest
@@ -156,6 +157,18 @@ test "embed updated static folder outside src" {
 }
 """, encoding="utf-8")
         self.run_build(app)
+        if os.name == "nt":
+            return  # Creating links needs extra privileges there.
+        # A linked file is embedded. A linked folder stops the build instead of going missing.
+        (app / "brand").mkdir()
+        (app / "brand/logo.svg").write_text("<svg/>", encoding="utf-8")
+        (app / "resources/logo.svg").symlink_to("../brand/logo.svg")
+        source = (app / "src/app.zig").read_text(encoding="utf-8")
+        (app / "src/app.zig").write_text(
+            source.replace("js/app.js", "logo.svg").replace("expectEqual(3,", "expectEqual(4,"), encoding="utf-8")
+        self.run_build(app)
+        (app / "resources/brand").symlink_to("../brand")
+        self.assertIn("'brand' is a linked folder", self.run_build(app, ok=False))
 
     def test_incremental_build(self):
         self.page.write_bytes((ROOT / "tests/views/page.bz.html").read_bytes())

@@ -1379,12 +1379,17 @@ pub const AssetBundler = struct {
             else
                 std.fmt.allocPrint(gpa, "{s}/{s}", .{ sub, entry.name }) catch @panic("OOM");
             if (isExcluded(rel, exclude)) continue;
-            if (entry.kind == .directory) {
+            const linked = entry.kind == .sym_link;
+            const kind = if (linked) (dir.statFile(io, entry.name, .{}) catch |err|
+                std.debug.panic("cannot read linked asset '{s}': {t}", .{ rel, err })).kind else entry.kind;
+            if (linked and kind == .directory)
+                std.debug.panic("asset '{s}' is a linked folder; exclude it or copy its files", .{rel});
+            if (kind == .directory) {
                 var child = dir.openDir(io, entry.name, .{ .iterate = true }) catch |err|
                     std.debug.panic("cannot open assets subdirectory '{s}': {t}", .{ rel, err });
                 defer child.close(io);
                 collectAssets(b, child, base, rel, exclude, out);
-            } else if (entry.kind == .file) {
+            } else if (kind == .file) {
                 if (!@import("src/assets/paths.zig").valid(rel))
                     std.debug.panic("asset file '{s}' is not a valid portable asset path", .{rel});
                 const full = std.fmt.allocPrint(gpa, "{s}/{s}", .{ base, rel }) catch @panic("OOM");
